@@ -298,6 +298,14 @@ def main():
             assert hasattr(pyaudiowpatch.PyAudio,'get_default_wasapi_loopback')
         assert valid_password('test-only-strong-password-1234')
         assert not valid_password('short')
+        # Confirm the bundled local server, assets and JPEG support.
+        import direct_server
+        import direct_capture
+        from direct_gui import DirectWindow
+        assert direct_server.domain_name('https://pc-link.example.com')=='pc-link.example.com'
+        for name in ('direct.html','direct.js','touchpad.js','style.css'):
+            assert (direct_server.ROOT/'web'/name).is_file(),name
+        assert direct_capture.Image.new('RGB',(2,2)).size==(2,2)
         return
     host.configure_platform()
     root=tk.Tk()
@@ -312,7 +320,11 @@ def main():
     except Exception:
         from keyring.backends.fail import Keyring as FailKeyring
         keyring.set_keyring(FailKeyring())
-    HostWindow(root)
+    if '--legacy-render' in sys.argv:
+        HostWindow(root)
+    else:
+        from direct_gui import DirectWindow
+        DirectWindow(root)
     root.mainloop()
 
 if __name__=='__main__':

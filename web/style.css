@@ -67,3 +67,7 @@ button:disabled{opacity:.45;cursor:default}#refreshStatus{margin:0 6px 6px 0}
 @media(max-width:420px){.display-size-bar label{flex-basis:100%}.display-size-bar input[type=range]{max-width:none}}
 
 .input-status{flex:1 1 100%;font-size:11px;line-height:1.4}.input-status.input-warning{color:#f5cb83}
+
+/* Direct HTTPS viewer: geometry uses the decoded JPEG rather than a video track. */
+.direct-screen img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;user-select:none;-webkit-user-select:none}
+.remote-surface.manual-display .direct-screen img{position:absolute;inset:0}

@@ -7,6 +7,9 @@ on:
     paths:
       - host.py
       - host_gui.py
+      - direct_server.py
+      - direct_capture.py
+      - direct_gui.py
       - system_audio.py
       - signaling.py
       - tests_host/**
@@ -38,9 +41,10 @@ jobs:
           node-version: '22'
       - run: python -m pip install -r requirements-server.txt
       - run: python -m unittest discover -s tests -v
-      - run: python -m py_compile server.py signaling.py host.py host_gui.py system_audio.py
+      - run: python -m py_compile server.py signaling.py host.py host_gui.py system_audio.py direct_server.py direct_capture.py direct_gui.py
       - run: node --check web/app.js
       - run: node --check web/touchpad.js
+      - run: node --check web/direct.js
       - run: node --test tests_web/*.test.js
   package:
     needs: verify
@@ -82,7 +86,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --no-cache-dir -r requirements-host.txt "pyinstaller>=6.12,<7"
           python -m pip check
-          python -m py_compile host.py host_gui.py signaling.py system_audio.py
+          python -m py_compile host.py host_gui.py signaling.py system_audio.py direct_server.py direct_capture.py direct_gui.py
           python host_gui.py --self-test
           python -m unittest discover -s tests_host -v
       - name: Verify Intel Mac cryptography linkage
@@ -99,7 +103,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name PC-LINK --collect-all aiortc --collect-all av --collect-all keyring --collect-all pyaudiowpatch --hidden-import keyring.backends.Windows --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 host_gui.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name PC-LINK --add-data "web:web" --collect-all aiortc --collect-all av --collect-all keyring --collect-all pyaudiowpatch --hidden-import keyring.backends.Windows --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 host_gui.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process -FilePath (Resolve-Path "dist/PC-LINK.exe") -ArgumentList "--self-test" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Packaged import test failed: $($p.ExitCode)" }
@@ -109,7 +113,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name PC-LINK --osx-bundle-identifier io.github.morigu812.pc-link --collect-all aiortc --collect-all av --collect-all keyring --hidden-import keyring.backends.macOS --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin host_gui.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name PC-LINK --osx-bundle-identifier io.github.morigu812.pc-link --add-data "web:web" --collect-all aiortc --collect-all av --collect-all keyring --hidden-import keyring.backends.macOS --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin host_gui.py
           if [[ "${{ matrix.target }}" == "macOS-Intel" ]]; then
             binding="$(find dist/PC-LINK.app/Contents -name '_rust.abi3.so' -print -quit)"
             test -n "$binding"
@@ -164,7 +168,7 @@ jobs:
           fi
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           {
-            echo "Experimental PC-LINK 0.5.4 packages."
+            echo "Experimental PC-LINK 0.6 packages."
             echo
             echo "Available packages passed the platform tests and packaged startup checks:"
             printf -- '- %s\n' "${assets[@]}"
@@ -177,4 +181,4 @@ jobs:
             echo
             echo "Real-device remote-control testing is still required. Windows executables are unsigned; macOS applications are ad-hoc signed and not notarized. First-time owner authentication is required."
           } > release-notes.md
-          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "${assets[@]}" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK 0.5.4 Preview ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md
+          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "${assets[@]}" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK 0.6 Preview ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md
