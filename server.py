@@ -13,7 +13,7 @@ from aiohttp import web, WSMsgType
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger('pc_link')
-VERSION = '0.4.2'
+VERSION = '0.5'
 COOKIE = 'pc_link_session'
 COOKIE_TTL = 30 * 86400
 SESSION_TTL = 1800

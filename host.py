@@ -23,6 +23,7 @@ from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSession
 from aiortc.mediastreams import MediaStreamError
 from pynput import keyboard, mouse
 from signaling import receive_messages
+from system_audio import SystemAudioTrack, supported as audio_supported
 
 STUN = 'stun:stun.l.google.com:19302'
 PROFILES = {'smooth': (1280, 720, 30), 'balanced': (1920, 1080, 30), 'detail': (1920, 1080, 20)}
@@ -269,6 +270,7 @@ def console_event(kind, value):
 async def run(url, password, *, notify=console_event):
     pc = None
     track = None
+    audio_track = None
     control = None
     approved = False
     stop = asyncio.Event()
@@ -308,7 +310,7 @@ async def run(url, password, *, notify=console_event):
                 notify('waiting', '自動接続の待機中 · 画面はまだ共有されていません')
                 messages = asyncio.Queue(maxsize=16)
                 async def incoming():
-                    nonlocal pc, track, control, approved, terminal_reason
+                    nonlocal pc, track, audio_track, control, approved, terminal_reason
                     while True:
                         d = await messages.get()
                         kind = d.get('type')
@@ -341,7 +343,7 @@ async def run(url, password, *, notify=console_event):
                                     return
                                 def capabilities():
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True, 'cursorSync': True, 'cursor': control.cursor_snapshot()}))
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True, 'cursorSync': True, 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None}))
                                     except Exception:
                                         pass
                                 @ch.on('open')
@@ -356,6 +358,11 @@ async def run(url, password, *, notify=console_event):
                                             data = json.loads(value)
                                         except (ValueError, TypeError):
                                             data = None
+                                        if isinstance(data, dict) and data.get('type') == 'audio':
+                                            enabled = data.get('enabled')
+                                            if audio_track is not None and type(enabled) is bool:
+                                                audio_track.set_enabled(enabled)
+                                            return
                                         if isinstance(data, dict) and data.get('type') == 'cursor':
                                             request_id = data.get('request')
                                             if type(request_id) is int and 0 <= request_id < 2**53:
@@ -382,6 +389,17 @@ async def run(url, password, *, notify=console_event):
                                     stop.set()
                             await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type='offer'))
                             pc.addTrack(track)
+                            # Never add an unoffered audio transceiver (older viewers).
+                            if audio_supported() and any(t.kind == 'audio' for t in pc.getTransceivers()):
+                                def audio_state(state):
+                                    ch=channels.get('control')
+                                    if ch is not None and ch.readyState=='open':
+                                        try:
+                                            ch.send(json.dumps({'type':'audio-state','state':state}))
+                                        except Exception:
+                                            pass
+                                audio_track=SystemAudioTrack(on_state=audio_state)
+                                pc.addTrack(audio_track)
                             answer = await pc.createAnswer()
                             await asyncio.wait_for(pc.setLocalDescription(answer), timeout=25)
                             await ws.send_json({'type': 'answer', 'sdp': pc.localDescription.sdp})
@@ -422,6 +440,8 @@ async def run(url, password, *, notify=console_event):
     finally:
         if control:
             control.stop()
+        if audio_track:
+            audio_track.stop()
         if track:
             track.stop()
         try:

@@ -10,7 +10,7 @@
 <script src="/assets/app.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.4.2</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.5</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
 <main>
 <section id="pair" class="pair">
 <div class="intro"><div class="eyebrow">PERSONAL REMOTE ACCESS</div><h1>あなたのPCを、<br>手元から。</h1><p>本人認証後、PCアプリが待機中なら自動的に接続します。接続コードは不要です。</p><p><a href="https://github.com/morigu812-svg/PC-LINK/releases" target="_blank" rel="noopener noreferrer">PC専用アプリ</a> · <a href="https://github.com/morigu812-svg/PC-LINK#初回設定" target="_blank" rel="noopener noreferrer">初回設定</a></p></div>
@@ -24,6 +24,7 @@
 <section id="workspace" hidden>
 <div class="session-head"><div><span id="connectionDot" class="dot"></span><strong id="sessionStatus">接続準備中</strong><div id="streamStats" class="stream-stats" aria-label="映像の計測値"></div></div><button id="disconnect" class="danger">切断</button></div>
 <div class="quality-row"><label for="quality">画質</label><select id="quality"><option value="auto">自動（推奨）</option><option value="smooth">速度優先 · 720p / 30fps</option><option value="balanced">高画質 · 1080p / 30fps</option><option value="detail">文字重視 · 1080p / 20fps</option></select><small id="qualityNote">映像の解像度と速度を選択できます。</small></div>
+<div class="audio-row"><button id="audioToggle" type="button" aria-pressed="false" disabled>音声をオン</button><input id="audioVolume" aria-label="音量" type="range" min="0" max="100" value="100" hidden><small id="audioStatus" role="status">WindowsのPC音声に対応</small><audio id="remoteAudio" playsinline muted hidden></audio></div>
 <div id="screen" class="screen" tabindex="0" aria-label="リモート画面。操作モードを選択してタップします。"><video id="video" autoplay playsinline muted></video><div id="screenPlaceholder" class="placeholder">PCの画面を待っています…</div><button id="playVideo" type="button" class="playVideo" hidden>映像を再生</button><button id="exitFull" class="exitFull">画面を戻す</button><div id="remoteCursor" class="remote-cursor" aria-hidden="true" hidden><svg width="22" height="28" viewBox="0 0 22 28"><path d="M2 1 L2 23 L8 17 L13 26 L17 24 L12 15 L21 15 Z" fill="#fff" stroke="#12151a" stroke-width="1.5" stroke-linejoin="round"/></svg></div><div id="padHint" class="pad-hint" hidden>タッチパッド · 1本指で移動、2本指でスクロール</div></div>
 <div class="toolbar" aria-label="操作モード">
 <button data-mode="trackpad" aria-pressed="false">タッチパッド</button><button data-mode="tap" aria-pressed="true">直接タッチ</button><button data-mode="right" aria-pressed="false">右クリック</button><button data-mode="drag" aria-pressed="false">ドラッグ</button><button data-mode="move" aria-pressed="false">マウス移動</button><button data-mode="scroll" aria-pressed="false">スクロール</button><button id="fullscreen">全画面</button>

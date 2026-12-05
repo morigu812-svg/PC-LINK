@@ -1,6 +1,55 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const status=$('status'),video=$('video'),screen=$('screen');
+const status=$('status'),video=$('video'),screen=$('screen'),remoteAudio=$('remoteAudio');
+let audioCap=false,audioRemote=false,audioOn=false,audioAttempt=0;
+function renderAudio(note){
+  const button=$('audioToggle');
+  button.disabled=!audioCap||!audioRemote||dc?.readyState!=='open';
+  button.setAttribute('aria-pressed',String(audioOn));
+  button.textContent=audioOn?'音声をオフ':'音声をオン';
+  $('audioStatus').textContent=note||(audioCap?(audioOn?'PCの音声を受信中':'音声はオフ'):'PCアプリが音声非対応です');
+}
+function audioCommand(enabled){
+  if(dc?.readyState!=='open'||dc.bufferedAmount>16384)return false;
+  try{dc.send(JSON.stringify({type:'audio',enabled}));return true;}catch{return false;}
+}
+function resetAudio(){
+  audioAttempt++;audioOn=false;audioCap=false;audioRemote=false;
+  remoteAudio.pause();remoteAudio.muted=true;remoteAudio.srcObject=null;
+  renderAudio('音声を接続中…');
+}
+$('audioToggle').addEventListener('click',()=>{
+  if(!audioCap||!audioRemote||dc?.readyState!=='open')return;
+  const attempt=++audioAttempt,g=generation;
+  if(audioOn){
+    audioOn=false;remoteAudio.muted=true;remoteAudio.pause();
+    if(!audioCommand(false)){
+      // Do not leave capture enabled when a stop command cannot be delivered.
+      finish('音声停止のため接続を終了しました。',true);return;
+    }
+    renderAudio();return;
+  }
+  remoteAudio.muted=false;
+  audioOn=true;
+  renderAudio('音声を開始しています…');
+  if(!audioCommand(true)){
+    audioOn=false;remoteAudio.muted=true;renderAudio('通信が混雑しています。再試行してください。');return;
+  }
+  Promise.resolve(remoteAudio.play()).catch(()=>{
+    if(!current(g)||attempt!==audioAttempt)return;
+    audioOn=false;remoteAudio.muted=true;
+    if(!audioCommand(false)){finish('音声停止のため接続を終了しました。',true);return;}
+    renderAudio('音声の再生が許可されませんでした。もう一度押してください。');
+  });
+});
+const volume=$('audioVolume');
+try{
+  remoteAudio.volume=.5;
+  const adjustable=Math.abs(remoteAudio.volume-.5)<.01;
+  remoteAudio.volume=1;
+  volume.hidden=!adjustable;
+}catch{volume.hidden=true;}
+volume.addEventListener('input',()=>{try{remoteAudio.volume=Number(volume.value)/100;}catch{}});
 let ws=null,pc=null,dc=null,motionDc=null,generation=0,mode='tap',pointer=null,mods=new Set(),lastMove=0,timeout=null,offerSent=false;
 let busy=false,videoReady=false,channelReady=false,ready=false;
 let preferredMode='tap',cursor={x:.5,y:.5},cursorEpoch=0,cursorSupported=false,cursorQuery=null,cursorRequest=0,padTimer=null;
@@ -197,6 +246,7 @@ function scheduleRetry(){
 function finish(message='切断しました。',retry=false){
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);clearTimeout(stallTimer);retryTimer=null;
   release();offerSent=false;setInputEnabled(false);
+  resetAudio();
   stopFrameWatch();
   videoReady=false;channelReady=false;ready=false;
   clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
@@ -229,6 +279,7 @@ async function startRtc(g){
   const config=await api('/config',{},20000);if(!current(g))return;
   const conn=new RTCPeerConnection({iceServers:config.iceServers});pc=conn;
   const transceiver=conn.addTransceiver('video',{direction:'recvonly'});
+  conn.addTransceiver('audio',{direction:'recvonly'});
   // Prefer H.264 where advertised; preserve the remaining negotiated codecs.
   try{
     const codecs=RTCRtpReceiver.getCapabilities('video')?.codecs||[];
@@ -238,7 +289,7 @@ async function startRtc(g){
   dc=conn.createDataChannel('control',{ordered:true});
   // Old hosts safely reject this optional channel. Reliable control still works.
   try{motionDc=conn.createDataChannel('motion',{ordered:false,maxRetransmits:0});}catch{}
-  dc.onopen=()=>{if(current(g)){channelReady=true;markReady(g);}};
+  dc.onopen=()=>{if(current(g)){channelReady=true;markReady(g);renderAudio();}};
   dc.onmessage=e=>{
     if(!current(g)||typeof e.data!=='string'||e.data.length>1024)return;
     try{
@@ -246,11 +297,18 @@ async function startRtc(g){
       if(data.type==='capabilities'){
         qualitySupported=Array.isArray(data.quality)&&data.quality.includes('balanced');
         motionSupported=data.motion===true;
+        audioCap=data.audio===true;renderAudio();
         cursorSupported=data.cursorSync===true;
         if(cursorEpoch===0&&validPoint(data.cursor))updateCursor(data.cursor,false);
         if(mode==='trackpad')requestCursor();
         $('qualityNote').textContent=qualitySupported?'選択した画質は接続中に変更できます。':'PCアプリを更新すると画質を変更できます。';
         setQuality();
+      }else if(data.type==='audio-state'){
+        if(data.state==='error'){
+          audioAttempt++;audioOn=false;remoteAudio.muted=true;remoteAudio.pause();
+          renderAudio('PCのスピーカー音声を取得できません。再試行できます。');
+        }else if(data.state==='on'&&audioOn)renderAudio('PCの音声を受信中');
+        else if(data.state==='off'&&!audioOn)renderAudio();
       }else if(data.type==='cursor'&&cursorQuery&&data.request===cursorQuery.request){
         if(cursorQuery.epoch===cursorEpoch&&cursorQuery.seq===pointerSeq&&validPoint(data.cursor))updateCursor(data.cursor,false);
         cursorQuery=null;
@@ -262,10 +320,22 @@ async function startRtc(g){
   dc.onerror=()=>{if(current(g))finish('操作通信でエラーが発生しました。',true);};
   conn.ontrack=e=>{
     if(!current(g))return;
+    if(e.track.kind==='audio'){
+      // Separate media elements keep autoplay restrictions from interrupting video.
+      remoteAudio.srcObject=new MediaStream([e.track]);
+      remoteAudio.muted=true;audioRemote=true;renderAudio();
+      e.track.addEventListener('ended',()=>{
+        if(!current(g))return;
+        if(audioOn&&!audioCommand(false)){finish('音声停止のため接続を終了しました。',true);return;}
+        resetAudio();renderAudio('PC音声が停止しました。映像と操作は継続します。');
+      },{once:true});
+      return;
+    }
+    if(e.track.kind!=='video')return;
     e.track.addEventListener('ended',()=>{if(current(g))finish('PCの映像が停止しました。',true);},{once:true});
     // A supported receiver may reduce buffering; never depend on this experimental setting.
     try{if('jitterBufferTarget' in e.receiver)e.receiver.jitterBufferTarget=50;}catch{}
-    video.srcObject=e.streams[0]||new MediaStream([e.track]);
+    video.srcObject=new MediaStream([e.track]);
     startFrameWatch(g);
     video.play().catch(()=>{if(current(g)){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
   };

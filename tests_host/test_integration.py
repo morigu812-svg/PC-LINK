@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from unittest.mock import patch, MagicMock
 from aiohttp.test_utils import TestClient, TestServer
-from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription, VideoStreamTrack
+from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription, VideoStreamTrack, AudioStreamTrack
 from server import make_app, COOKIE
 import host
 
@@ -24,6 +24,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_authenticated_host_to_viewer_and_disconnect(self):
         waiting=asyncio.Event()
         frame=asyncio.Event()
+        audio_frame=asyncio.Event()
         opened=asyncio.Event()
         events=[]
         workers=[]
@@ -36,9 +37,11 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         def on_track(remote):
             async def read():
                 await remote.recv()
-                frame.set()
+                if remote.kind=='audio':audio_frame.set()
+                else:frame.set()
             workers.append(asyncio.create_task(read()))
         viewer.addTransceiver('video',direction='recvonly')
+        viewer.addTransceiver('audio',direction='recvonly')
         channel=viewer.createDataChannel('control')
         motion=viewer.createDataChannel('motion',ordered=False,maxRetransmits=0)
         motion_open=asyncio.Event()
@@ -60,12 +63,13 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
             opened.set()
         async with TestClient(TestServer(make_app(PASSWORD))) as client:
             origin=str(client.make_url('/')).rstrip('/')
-            with patch.object(host,'DesktopTrack',side_effect=SyntheticTrack) as capture, patch.object(host,'Control') as control, patch.object(host,'RTCPeerConnection',side_effect=lambda *a,**k:RTCPeerConnection(RTCConfiguration(iceServers=[]))):
+            with patch.object(host,'audio_supported',return_value=True), patch.object(host,'SystemAudioTrack',side_effect=lambda **kw:AudioStreamTrack()) as audio, patch.object(host,'DesktopTrack',side_effect=SyntheticTrack) as capture, patch.object(host,'Control') as control, patch.object(host,'RTCPeerConnection',side_effect=lambda *a,**k:RTCPeerConnection(RTCConfiguration(iceServers=[]))):
                 control.return_value.cursor_snapshot.return_value={'x':0.4,'y':0.6}
                 task=asyncio.create_task(host.run(origin,PASSWORD,notify=notify))
                 try:
                     await asyncio.wait_for(waiting.wait(),5)
                     capture.assert_not_called()
+                    audio.assert_not_called()
                     login=await client.post('/auth/login',headers={'Origin':origin},json={'password':PASSWORD})
                     self.assertEqual(login.status,200)
                     token=login.cookies[COOKIE].value
@@ -77,7 +81,8 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     answer=await ws.receive_json(timeout=15)
                     self.assertEqual(answer['type'],'answer')
                     await viewer.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type='answer'))
-                    await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait(),motion_open.wait(),capabilities.wait()),20)
+                    await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait(),audio_frame.wait(),motion_open.wait(),capabilities.wait()),20)
+                    audio.assert_called_once()
                     channel.send('{"type":"cursor","request":42}')
                     await asyncio.wait_for(cursor_reply.wait(),5)
                     channel.send('{"type":"move","x":0.5,"y":0.5}')
