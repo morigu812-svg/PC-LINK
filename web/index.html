@@ -9,10 +9,10 @@
 <script src="/assets/app.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><span class="tag">Preview 0.1</span></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><span class="tag">Preview 0.2</span></header>
 <main>
 <section id="pair" class="pair">
-<div class="intro"><div class="eyebrow">REMOTE ACCESS</div><h1>あなたのPCを、<br>手元から。</h1><p>PCの専用ソフトに表示された接続コードを入力してください。</p><p><a href="https://github.com/morigu812-svg/PC-LINK#起動手順" target="_blank" rel="noopener noreferrer">PC側ソフトのセットアップ</a></p></div>
+<div class="intro"><div class="eyebrow">REMOTE ACCESS</div><h1>あなたのPCを、<br>手元から。</h1><p>PCの専用ソフトに表示された接続コードを入力してください。</p><p><a href="https://github.com/morigu812-svg/PC-LINK/releases" target="_blank" rel="noopener noreferrer">PC専用アプリをダウンロード（試作版）</a> · <a href="https://github.com/morigu812-svg/PC-LINK#起動手順" target="_blank" rel="noopener noreferrer">設定方法</a></p></div>
 <form id="form" class="panel"><label for="code">PCの接続コード</label><input id="code" type="text" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="14" required><button id="connect" class="primary" type="submit">接続する <span>→</span></button><p class="hint">PC側で接続を許可するまで、画面と操作権限は共有されません。</p></form>
 <div id="challengeBox" class="panel" hidden><small>PC側で確認番号を入力してください</small><div id="challenge" class="challenge"></div><p>自分のPCでのみ許可してください。</p><button id="cancel">キャンセル</button></div>
 <p id="status" class="status" role="status" aria-live="polite">接続待機中</p>

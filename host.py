@@ -163,7 +163,14 @@ async def local_approval(challenge):
             await asyncio.sleep(.1)
     return False
 
-async def run(url):
+def console_event(kind, value):
+    if kind == 'code':
+        print('\n接続コード: ' + value, flush=True)
+        print('5分間有効・1回限り。iPadでサイトを開き、このコードを入力してください。', flush=True)
+    else:
+        print(value, flush=True)
+
+async def run(url, *, approve=local_approval, notify=console_event):
     pc = None
     track = None
     control = None
@@ -182,27 +189,29 @@ async def run(url):
                         kind = d.get('type')
                         if kind == 'registered':
                             code = d['code']
-                            print('\n接続コード: ' + '-'.join(code[i:i+4] for i in range(0, 12, 4)), flush=True)
-                            print('5分間有効・1回限り。iPadでサイトを開き、このコードを入力してください。', flush=True)
+                            notify('code', '-'.join(code[i:i+4] for i in range(0, 12, 4)))
                         elif kind == 'request' and not approved:
-                            print('\n接続のリクエストがあります。自分のiPadの番号を確認してください。', flush=True)
-                            if not await local_approval(d['challenge']):
+                            notify('status', '接続リクエスト：自分のiPadの確認番号を入力してください。')
+                            if not await approve(d['challenge']):
                                 await ws.send_json({'type': 'decline'})
                                 break
                             approved = True
                             await ws.send_json({'type': 'approve', 'challenge': d['challenge']})
-                            print('画面・操作の共有を許可しました。ホストのターミナルでCtrl+Cを押すと停止できます。', flush=True)
+                            notify('sharing', '画面・操作の共有を許可しました。いつでも停止できます。')
                         elif kind == 'approved':
                             pass
                         elif kind == 'offer' and approved and pc is None:
                             pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(urls=STUN)]))
                             track = DesktopTrack()
                             control = Control(track.monitor)
+                            channel_accepted = False
                             @pc.on('datachannel')
                             def channel(ch):
-                                if ch.label != 'control':
+                                nonlocal channel_accepted
+                                if ch.label != 'control' or channel_accepted or stop.is_set():
                                     ch.close()
                                     return
+                                channel_accepted = True
                                 @ch.on('message')
                                 def message(value):
                                     control.handle(value)
@@ -212,7 +221,7 @@ async def run(url):
                                     stop.set()
                             @pc.on('connectionstatechange')
                             async def state():
-                                print('WebRTC: ' + pc.connectionState, flush=True)
+                                notify('status', 'WebRTC: ' + pc.connectionState)
                                 if pc.connectionState in ('failed', 'closed', 'disconnected'):
                                     control.stop()
                                     stop.set()
@@ -222,16 +231,20 @@ async def run(url):
                             await asyncio.wait_for(pc.setLocalDescription(answer), timeout=25)
                             await ws.send_json({'type': 'answer', 'sdp': pc.localDescription.sdp})
                         elif kind in ('ended', 'error'):
-                            print(d.get('reason', d.get('message', '接続終了')), flush=True)
+                            notify('status', d.get('reason', d.get('message', '接続終了')))
                             break
                 receiver = asyncio.create_task(incoming())
                 stopper = asyncio.create_task(stop.wait())
-                done, pending = await asyncio.wait((receiver, stopper), timeout=2100, return_when=asyncio.FIRST_COMPLETED)
-                for task in pending:
-                    task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
-                for task in done:
-                    task.result()
+                try:
+                    done, _ = await asyncio.wait((receiver, stopper), timeout=2100, return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                finally:
+                    if control:
+                        control.stop()
+                    receiver.cancel()
+                    stopper.cancel()
+                    await asyncio.gather(receiver, stopper, return_exceptions=True)
     finally:
         if control:
             control.stop()
@@ -239,12 +252,11 @@ async def run(url):
             await pc.close()
         if track:
             track.stop()
-        print('共有を停止しました。再接続するには専用ソフトを起動し直してください。', flush=True)
+        notify('stopped', '共有を停止しました。再接続には新しいコードが必要です。')
 
-def main():
+def configure_platform():
     if platform.system() not in ('Windows', 'Darwin'):
-        print('この試作版の対象はWindowsとmacOSです。')
-        return
+        raise RuntimeError('この試作版の対象はWindowsとmacOSです。')
     if platform.system() == 'Windows':
         import ctypes
         try:
@@ -254,6 +266,8 @@ def main():
                 ctypes.windll.user32.SetProcessDPIAware()
             except Exception:
                 pass
+def main():
+    configure_platform()
     print('PC-LINK / HOST PREVIEW\n本人のPC、または明示的な許可があるPCのみで利用してください。\n接続中はこのウィンドウを閉じないでください。Ctrl+Cで停止します。')
     p = argparse.ArgumentParser()
     p.add_argument('--server')
