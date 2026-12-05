@@ -148,6 +148,7 @@
   class InputReceipts {
     constructor(){this.reset();}
     reset(){this.pending=new Map();this.next=0;this.lastMove=-Infinity;}
+    clear(){this.pending.clear();this.lastMove=-Infinity;}
     reserve(kind,now){
       if(this.pending.size>=128)return null;
       if(kind==='move'){

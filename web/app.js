@@ -550,7 +550,7 @@ function observePlayback(g){
   const time=video.currentTime;
   // A decoder counter may reset during renegotiation or be frozen on Safari.
   const counterAdvanced=count!==null&&count>0&&(lastFrameCount===null||count!==lastFrameCount);
-  const advanced=counterAdvanced||(lastFrameTime<0||time>lastFrameTime);
+  const advanced=count!==null&&count>0?counterAdvanced:(lastFrameTime<0||time>lastFrameTime);
   lastFrameCount=count;lastFrameTime=time;
   const now=performance.now();
   // If the frame callback stops firing on Safari, actual playback progress is a backup.
@@ -670,7 +670,7 @@ $('recoverInput').addEventListener('click',()=>{
   if(!pc)return;
   release();
   // Never replay a click or keystroke when its execution was uncertain.
-  inputReceipts.reset();lastInputWarning=-Infinity;
+  inputReceipts.clear();lastInputWarning=-Infinity;
   setMode(preferredMode);
   if(dc?.readyState!=='open'&&ready){finish('操作通信を再接続します。',true);return;}
   if(video.paused&&video.srcObject){

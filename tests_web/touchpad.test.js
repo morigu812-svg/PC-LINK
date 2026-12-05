@@ -193,3 +193,11 @@ test('receipts cannot accumulate without bound',()=>{
   assert.equal(r.reserve('click',129),null);
   assert.equal(r.pending.size,128);
 });
+
+test('manual recovery never reuses IDs of old in-flight commands',()=>{
+  const r=new TouchpadGesture.InputReceipts();
+  const first=r.reserve('click',0);r.clear();
+  const next=r.reserve('click',20);
+  assert.notEqual(next,first);assert.equal(r.reply(first),null);
+  assert.equal(r.reply(next).kind,'click');
+});
