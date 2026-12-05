@@ -156,6 +156,16 @@ class Control:
     def check_drag(self):
         if self.held and time.monotonic() - self.last_drag > 8:
             self.release()
+    def cursor_snapshot(self):
+        """Report cursor position on the shared display, if available."""
+        try:
+            x, y = self.mouse.position
+            b = self.bounds
+            return {'x': max(0.0, min(1.0, (x-b['left']) / max(1,b['width']-1))),
+                    'y': max(0.0, min(1.0, (y-b['top']) / max(1,b['height']-1)))}
+        except Exception:
+            return None
+
     def position(self, data):
         b = self.bounds
         x, y = normalized(data.get('x')), normalized(data.get('y'))
@@ -208,8 +218,9 @@ class Control:
                     self.last_drag = now
             elif kind == 'scroll':
                 n = d.get('dy')
-                if type(n) is int and -5 <= n <= 5:
-                    self.mouse.scroll(0, n)
+                horizontal = d.get('dx', 0)
+                if type(n) is int and type(horizontal) is int and -5 <= n <= 5 and -5 <= horizontal <= 5:
+                    self.mouse.scroll(horizontal, n)
             elif kind == 'text':
                 text = d.get('text')
                 if isinstance(text, str) and 0 < len(text) <= 500 and all(c.isprintable() or c in '\n\t' for c in text):
@@ -328,7 +339,7 @@ async def run(url, password, *, notify=console_event):
                                     return
                                 def capabilities():
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True}))
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True, 'cursorSync': True, 'cursor': control.cursor_snapshot()}))
                                     except Exception:
                                         pass
                                 @ch.on('open')
@@ -343,6 +354,14 @@ async def run(url, password, *, notify=console_event):
                                             data = json.loads(value)
                                         except (ValueError, TypeError):
                                             data = None
+                                        if isinstance(data, dict) and data.get('type') == 'cursor':
+                                            request_id = data.get('request')
+                                            if type(request_id) is int and 0 <= request_id < 2**53:
+                                                try:
+                                                    ch.send(json.dumps({'type': 'cursor', 'request': request_id, 'cursor': control.cursor_snapshot()}))
+                                                except Exception:
+                                                    pass
+                                            return
                                         if isinstance(data, dict) and data.get('type') == 'quality':
                                             profile = data.get('profile')
                                             if isinstance(profile, str):

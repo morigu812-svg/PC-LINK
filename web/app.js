@@ -3,6 +3,19 @@ const $=id=>document.getElementById(id);
 const status=$('status'),video=$('video'),screen=$('screen');
 let ws=null,pc=null,dc=null,motionDc=null,generation=0,mode='tap',pointer=null,mods=new Set(),lastMove=0,timeout=null,offerSent=false;
 let busy=false,videoReady=false,channelReady=false,ready=false;
+let preferredMode='tap',cursor={x:.5,y:.5},cursorEpoch=0,cursorSupported=false,cursorQuery=null,cursorRequest=0,padTimer=null;
+try{if(localStorage.getItem('pc-link-pointer-mode')==='trackpad')preferredMode='trackpad';}catch{}
+const clamp01=v=>Math.max(0,Math.min(1,v));
+function validPoint(p){return p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1;}
+function updateCursor(p,local=true){
+  if(!validPoint(p))return;
+  cursor={x:p.x,y:p.y};if(local)cursorEpoch++;drawCursor();
+}
+function requestCursor(){
+  if(!cursorSupported||!videoReady||dc?.readyState!=='open')return;
+  const request=++cursorRequest;cursorQuery={request,epoch:cursorEpoch,seq:pointerSeq};
+  try{dc.send(JSON.stringify({type:'cursor',request}));}catch{cursorQuery=null;}
+}
 let activeTransport='websocket',pollId=null,pollAbort=null;
 const transportSelector=$('transport');
 const qualitySelector=$('quality');
@@ -131,9 +144,10 @@ function send(d){
   const critical=['up','release'].includes(d.type);
   if(!critical&&dc.bufferedAmount>(d.type==='move'?2048:16384))return false;
   if(['move','click','down','up'].includes(d.type))d={...d,seq:++pointerSeq};
-  try{dc.send(JSON.stringify(d));return true;}catch{return false;}
+  try{dc.send(JSON.stringify(d));if(validPoint(d))updateCursor(d);return true;}catch{return false;}
 }
 function queueMotion(p,fast){
+  updateCursor(p);
   pendingMove={p,fast};
   if(moveRaf)return;
   moveRaf=requestAnimationFrame(()=>{
@@ -147,15 +161,20 @@ function queueMotion(p,fast){
     }else send({type:'move',...next.p});
   });
 }
-function release(){clearMotion();if(pointer?.drag)send({type:'release'});pointer=null;}
+function release(){
+  clearMotion();clearTimeout(padTimer);padTimer=null;
+  pad.cancel();
+  if(pointer?.drag)send({type:'release'});pointer=null;
+}
 function current(g){return g===generation;}
 function markReady(g){
   if(!current(g)||!channelReady||!videoReady)return;
   clearTimeout(stallTimer);
   $('sessionStatus').textContent='接続済み · '+transportLabel();
   $('connectionDot').classList.add('online');
-  setInputEnabled(true);
+  setInputEnabled(true);drawCursor();
   if(!ready){
+    if(mode==='trackpad')requestCursor();
     ready=true;retryDelay=2;clearTimeout(timeout);
     timeout=setTimeout(()=>{if(current(g))finish('接続時間の上限に達しました。再接続します。',true);},30*60*1000);
   }
@@ -173,7 +192,8 @@ function finish(message='切断しました。',retry=false){
   release();offerSent=false;setInputEnabled(false);
   videoReady=false;channelReady=false;ready=false;
   clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
-  poorSamples=goodSamples=0;qualitySupported=motionSupported=false;qualityProfile='balanced';pointerSeq=0;
+  poorSamples=goodSamples=0;qualitySupported=motionSupported=cursorSupported=false;qualityProfile='balanced';pointerSeq=0;
+  cursor={x:.5,y:.5};cursorEpoch=0;cursorQuery=null;drawCursor();
   $('streamStats').textContent='';$('qualityNote').textContent='映像の解像度と速度を選択できます。';
   const oldWs=ws,oldPc=pc,oldDc=dc,oldMotion=motionDc,oldPoll=pollId;ws=pc=dc=motionDc=null;pollId=null;
   if(pollAbort)pollAbort.abort();pollAbort=null;
@@ -185,7 +205,7 @@ function finish(message='切断しました。',retry=false){
   $('workspace').hidden=true;$('pair').hidden=false;
   $('screenPlaceholder').hidden=false;$('playVideo').hidden=true;$('connectionDot').classList.remove('online');
   mods.clear();document.querySelectorAll('[data-mod]').forEach(b=>b.setAttribute('aria-pressed','false'));
-  setMode('tap');setBusy(false);say(message);
+  setMode(preferredMode);setBusy(false);say(message);
   if(retry)scheduleRetry();
 }
 function ensureGathered(conn){
@@ -218,8 +238,14 @@ async function startRtc(g){
       if(data.type==='capabilities'){
         qualitySupported=Array.isArray(data.quality)&&data.quality.includes('balanced');
         motionSupported=data.motion===true;
+        cursorSupported=data.cursorSync===true;
+        if(cursorEpoch===0&&validPoint(data.cursor))updateCursor(data.cursor,false);
+        if(mode==='trackpad')requestCursor();
         $('qualityNote').textContent=qualitySupported?'選択した画質は接続中に変更できます。':'PCアプリを更新すると画質を変更できます。';
         setQuality();
+      }else if(data.type==='cursor'&&cursorQuery&&data.request===cursorQuery.request){
+        if(cursorQuery.epoch===cursorEpoch&&cursorQuery.seq===pointerSeq&&validPoint(data.cursor))updateCursor(data.cursor,false);
+        cursorQuery=null;
       }
     }catch{}
   };
@@ -370,43 +396,146 @@ $('cancelConnect').addEventListener('click',()=>{autoWanted=false;finish('自動
 video.addEventListener('playing',()=>{if(!pc||!video.srcObject)return;videoReady=true;$('screenPlaceholder').hidden=true;$('playVideo').hidden=true;markReady(generation);});
 video.addEventListener('waiting',()=>{
   if(!pc||!video.srcObject)return;
-  release();videoReady=false;setInputEnabled(false);
+  release();videoReady=false;drawCursor();setInputEnabled(false);
   $('connectionDot').classList.remove('online');
   $('sessionStatus').textContent='映像を受信しています…';
   clearTimeout(stallTimer);const g=generation;
   stallTimer=setTimeout(()=>{if(current(g)&&!videoReady)finish('映像の受信が停止しました。再接続します。',true);},15000);
 });
 $('playVideo').addEventListener('click',()=>{const g=generation;video.play().catch(()=>{if(current(g))$('sessionStatus').textContent='映像を再生できません [RTC-PLAY]。';});});
-function pos(e,clamp=false){const r=video.getBoundingClientRect();if(!video.videoWidth||!video.videoHeight||!r.width||!r.height)return null;const scale=Math.min(r.width/video.videoWidth,r.height/video.videoHeight),w=video.videoWidth*scale,h=video.videoHeight*scale;let x=(e.clientX-r.left-(r.width-w)/2)/w,y=(e.clientY-r.top-(r.height-h)/2)/h;if(!clamp&&(x<0||x>1||y<0||y>1))return null;return {x:Math.max(0,Math.min(1,x)),y:Math.max(0,Math.min(1,y))};}
-function setMode(m){release();mode=m;document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));}
-document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.mode)));
+function videoGeometry(){
+  const r=video.getBoundingClientRect();
+  if(!video.videoWidth||!video.videoHeight||!r.width||!r.height)return null;
+  const scale=Math.min(r.width/video.videoWidth,r.height/video.videoHeight);
+  const w=video.videoWidth*scale,h=video.videoHeight*scale;
+  return {left:r.left+(r.width-w)/2,top:r.top+(r.height-h)/2,w,h};
+}
+function pos(e,clamp=false){
+  const r=videoGeometry();if(!r)return null;
+  const x=(e.clientX-r.left)/r.w,y=(e.clientY-r.top)/r.h;
+  if(!clamp&&(x<0||x>1||y<0||y>1))return null;
+  return {x:clamp01(x),y:clamp01(y)};
+}
+function drawCursor(){
+  const el=$('remoteCursor'),r=videoGeometry();
+  el.hidden=mode!=='trackpad'||!videoReady||!r;
+  if(el.hidden)return;
+  const parent=screen.getBoundingClientRect();
+  el.style.left=(r.left-parent.left-screen.clientLeft+cursor.x*r.w)+'px';
+  el.style.top=(r.top-parent.top-screen.clientTop+cursor.y*r.h)+'px';
+}
+function padMove(dx,dy,drag){
+  const r=videoGeometry();if(!r||!videoReady)return;
+  const gain=Number($('sensitivity').value)||1.5;
+  const p={x:clamp01(cursor.x+dx*gain/r.w),y:clamp01(cursor.y+dy*gain/r.h)};
+  queueMotion(p,!drag);
+}
+function padClick(button){
+  clearMotion();send({type:'click',button,...cursor});
+}
+function padDown(){
+  clearMotion();return send({type:'down',...cursor});
+}
+function padUp(){
+  clearMotion();send({type:'up',...cursor});send({type:'release'});
+}
+const pad=new TouchpadGesture({
+  move:padMove,click:padClick,down:padDown,up:padUp,
+  scroll:(dx,dy)=>send({type:'scroll',dx,dy})
+});
+function setMode(m){
+  release();mode=m;
+  document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
+  $('trackpadSettings').hidden=mode!=='trackpad';
+  $('padHint').hidden=mode!=='trackpad';
+  screen.classList.toggle('trackpad-mode',mode==='trackpad');
+  drawCursor();
+  if(mode==='trackpad')requestCursor();
+}
+document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>{
+  const m=b.dataset.mode;
+  if(m==='trackpad'||m==='tap'){
+    preferredMode=m;try{localStorage.setItem('pc-link-pointer-mode',m);}catch{}
+  }
+  setMode(m);
+}));
+const sensitivity=$('sensitivity');
+try{
+  const n=Number(localStorage.getItem('pc-link-pad-sensitivity'));
+  if(Number.isFinite(n)&&n>=.5&&n<=3)sensitivity.value=String(n);
+}catch{}
+function updateSensitivity(){
+  $('sensitivityValue').textContent=Number(sensitivity.value).toFixed(1)+'×';
+  try{localStorage.setItem('pc-link-pad-sensitivity',sensitivity.value);}catch{}
+}
+sensitivity.addEventListener('input',updateSensitivity);updateSensitivity();
+if(typeof ResizeObserver!=='undefined')new ResizeObserver(drawCursor).observe(screen);
+window.addEventListener('resize',drawCursor);video.addEventListener('resize',drawCursor);
+document.addEventListener('fullscreenchange',()=>{release();drawCursor();});
 screen.addEventListener('pointerdown',e=>{
-  if(e.target===$('exitFull')||e.target===$('playVideo')||pointer||!e.isPrimary||!videoReady||dc?.readyState!=='open')return;
+  if(e.target.closest?.('button')||!videoReady||dc?.readyState!=='open')return;
   if(e.pointerType==='mouse'&&e.button!==0&&e.button!==2)return;
+  if(mode==='trackpad'&&e.pointerType!=='mouse'){
+    if(pointer)return;
+    e.preventDefault();
+    try{screen.setPointerCapture(e.pointerId);}catch{}
+    pad.down(e.pointerId,e.clientX,e.clientY,performance.now());
+    clearTimeout(padTimer);padTimer=null;
+    if(pad.points.size===1&&!pad.multi)padTimer=setTimeout(()=>{padTimer=null;if(videoReady&&mode==='trackpad')pad.hold(performance.now());},430);
+    return;
+  }
+  if(pointer||!e.isPrimary||pad.points.size)return;
   const p=pos(e);if(!p)return;e.preventDefault();screen.focus({preventScroll:true});
   try{screen.setPointerCapture(e.pointerId);}catch{}
-  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,drag:mode==='drag'&&e.button!==2,right:e.button===2,moved:false};
-  if(pointer.drag){pointer.drag=send({type:'down',...p});}else if(!pointer.right&&(mode==='move'||mode==='scroll'))send({type:'move',...p});
+  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,drag:(mode==='drag'||(mode==='trackpad'&&e.pointerType==='mouse'))&&e.button!==2,right:e.button===2,moved:false};
+  if(pointer.drag){clearMotion();pointer.drag=send({type:'down',...p});}
+  else if(!pointer.right&&(mode==='move'||mode==='scroll'))send({type:'move',...p});
 });
 screen.addEventListener('pointermove',e=>{
-  if(!pointer||pointer.id!==e.pointerId)return;
+  if(!videoReady)return;
+  if(mode==='trackpad'&&e.pointerType!=='mouse'){
+    if(pad.points.has(e.pointerId)){e.preventDefault();pad.move(e.pointerId,e.clientX,e.clientY);}
+    return;
+  }
+  if(!pointer){
+    // External iPad trackpads and mice emit hover PointerEvents.
+    if(e.pointerType==='mouse'&&!e.buttons&&!pad.points.size){
+      const p=pos(e);if(p)queueMotion(p,true);
+    }
+    return;
+  }
+  if(pointer.id!==e.pointerId)return;
   if(Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)>7)pointer.moved=true;
   const now=performance.now();if(now-lastMove<8)return;lastMove=now;
   if(pointer.drag||(!pointer.right&&mode==='move')){const p=pos(e,true);if(p)queueMotion(p,!pointer.drag);}
-  else if(mode==='scroll'){const delta=e.clientY-pointer.lastY;if(Math.abs(delta)>12){send({type:'scroll',dy:Math.max(-5,Math.min(5,Math.round(delta/20)||Math.sign(delta)))});pointer.lastY=e.clientY;}}
+  else if(!pointer.right&&mode==='scroll'){const delta=e.clientY-pointer.lastY;if(Math.abs(delta)>12){send({type:'scroll',dy:Math.max(-5,Math.min(5,Math.round(delta/20)||Math.sign(delta)))});pointer.lastY=e.clientY;}}
 });
 screen.addEventListener('pointerup',e=>{
+  if(pad.points.has(e.pointerId)){
+    clearTimeout(padTimer);padTimer=null;
+    e.preventDefault();pad.up(e.pointerId,e.clientX,e.clientY,performance.now());return;
+  }
   if(!pointer||pointer.id!==e.pointerId)return;const p=pos(e,pointer.drag);
   clearMotion();
   if(pointer.drag){if(p)send({type:'up',...p});send({type:'release'});}
   else if(p&&!pointer.right&&mode==='move')send({type:'move',...p});
-  else if(p&&!pointer.moved&&(pointer.right||mode==='tap'||mode==='right'))send({type:'click',button:pointer.right||mode==='right'?'right':'left',...p});
+  else if(p&&!pointer.moved&&(pointer.right||mode==='tap'||mode==='right'||mode==='trackpad'))send({type:'click',button:pointer.right||mode==='right'?'right':'left',...p});
   pointer=null;
 });
-screen.addEventListener('pointercancel',e=>{if(pointer?.id===e.pointerId)release();});screen.addEventListener('lostpointercapture',e=>{if(pointer?.id===e.pointerId)release();});
+function pointerCancelled(e){
+  if(pad.points.has(e.pointerId)||pointer?.id===e.pointerId)release();
+}
+screen.addEventListener('pointercancel',pointerCancelled);
+screen.addEventListener('lostpointercapture',pointerCancelled);
 window.addEventListener('blur',release);
 screen.addEventListener('contextmenu',e=>e.preventDefault());
-screen.addEventListener('wheel',e=>{if(!videoReady||dc?.readyState!=='open')return;const p=pos(e);if(!p)return;e.preventDefault();send({type:'move',...p});if(e.deltaY)send({type:'scroll',dy:-Math.max(-5,Math.min(5,Math.round(e.deltaY/50)||Math.sign(e.deltaY)))});},{passive:false});
+screen.addEventListener('wheel',e=>{
+  if(!videoReady||dc?.readyState!=='open')return;
+  const p=pos(e);if(!p)return;e.preventDefault();
+  clearMotion();send({type:'move',...p});
+  const delta=v=>v?-Math.max(-5,Math.min(5,Math.round(v/(e.deltaMode===1?3:50))||Math.sign(v))):0;
+  if(e.deltaX||e.deltaY)send({type:'scroll',dx:delta(e.deltaX),dy:delta(e.deltaY)});
+},{passive:false});
 async function exitFull(){if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}screen.classList.remove('expanded');}
 $('exitFull').addEventListener('click',exitFull);
 $('fullscreen').addEventListener('click',async()=>{if(document.fullscreenElement||screen.classList.contains('expanded')){await exitFull();return;}if(screen.requestFullscreen){try{await screen.requestFullscreen();return;}catch{}}screen.classList.add('expanded');});
@@ -422,4 +551,4 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pagehide',()=>finish());
 window.addEventListener('pageshow',e=>{if(e.persisted)initialize();});
 
-setInputEnabled(false);initialize();
+setMode(preferredMode);setInputEnabled(false);initialize();

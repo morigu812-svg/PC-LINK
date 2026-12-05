@@ -28,6 +28,18 @@ class InputTests(unittest.TestCase):
         self.control.stop()
         self.control.handle('{"type":"text","text":"test"}')
         self.keyboard.return_value.type.assert_not_called()
+    def test_cursor_snapshot(self):
+        self.mouse.return_value.position=(50,25)
+        point=self.control.cursor_snapshot()
+        self.assertAlmostEqual(point['x'],50/99)
+        self.assertAlmostEqual(point['y'],25/99)
+        self.mouse.return_value.position=(-100,900)
+        self.assertEqual(self.control.cursor_snapshot(),{'x':0.0,'y':1.0})
+    def test_horizontal_scroll_and_invalid_delta(self):
+        self.control.handle('{"type":"scroll","dx":2,"dy":-3}')
+        self.mouse.return_value.scroll.assert_called_once_with(2,-3)
+        self.control.handle('{"type":"scroll","dx":10,"dy":1}')
+        self.mouse.return_value.scroll.assert_called_once()
     def test_double_click_and_invalid_button(self):
         self.control.handle('{"type":"click","button":"invalid","x":0.5,"y":0.5}')
         self.mouse.return_value.click.assert_not_called()

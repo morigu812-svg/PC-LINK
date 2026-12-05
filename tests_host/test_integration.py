@@ -43,6 +43,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         motion=viewer.createDataChannel('motion',ordered=False,maxRetransmits=0)
         motion_open=asyncio.Event()
         capabilities=asyncio.Event()
+        cursor_reply=asyncio.Event()
         @motion.on('open')
         def on_motion_open():
             motion_open.set()
@@ -50,14 +51,17 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         def on_capability(value):
             import json
             data=json.loads(value)
-            if data.get('type')=='capabilities' and data.get('motion'):
+            if data.get('type')=='capabilities' and data.get('motion') and data.get('cursorSync') and data.get('cursor')=={'x':0.4,'y':0.6}:
                 capabilities.set()
+            if data.get('type')=='cursor' and data.get('request')==42 and data.get('cursor')=={'x':0.4,'y':0.6}:
+                cursor_reply.set()
         @channel.on('open')
         def on_open():
             opened.set()
         async with TestClient(TestServer(make_app(PASSWORD))) as client:
             origin=str(client.make_url('/')).rstrip('/')
             with patch.object(host,'DesktopTrack',side_effect=SyntheticTrack) as capture, patch.object(host,'Control') as control, patch.object(host,'RTCPeerConnection',side_effect=lambda *a,**k:RTCPeerConnection(RTCConfiguration(iceServers=[]))):
+                control.return_value.cursor_snapshot.return_value={'x':0.4,'y':0.6}
                 task=asyncio.create_task(host.run(origin,PASSWORD,notify=notify))
                 try:
                     await asyncio.wait_for(waiting.wait(),5)
@@ -74,6 +78,8 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(answer['type'],'answer')
                     await viewer.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type='answer'))
                     await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait(),motion_open.wait(),capabilities.wait()),20)
+                    channel.send('{"type":"cursor","request":42}')
+                    await asyncio.wait_for(cursor_reply.wait(),5)
                     channel.send('{"type":"move","x":0.5,"y":0.5}')
                     for _ in range(50):
                         if control.return_value.handle.called:
