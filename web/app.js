@@ -1,0 +1,88 @@
+'use strict';
+const $=id=>document.getElementById(id);
+const status=$('status'), form=$('form'), video=$('video'), screen=$('screen');
+let ws=null, pc=null, dc=null, generation=0, mode='tap', pointer=null, mods=new Set(), lastMove=0, timeout=null, offerSent=false;
+const say=s=>{status.textContent=s;};
+const signal=d=>{if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(d));};
+function send(d){if(dc?.readyState!=='open')return false;if(dc.bufferedAmount>65536 && d.type!=='release' && d.type!=='up')return false;try{dc.send(JSON.stringify(d));return true;}catch{return false;}}
+function release(){if(pointer?.drag)send({type:'release'});pointer=null;}
+function finish(message='切断しました。'){
+  generation++;clearTimeout(timeout);release();offerSent=false;
+  const oldWs=ws, oldPc=pc, oldDc=dc;ws=pc=dc=null;
+  if(oldWs?.readyState===WebSocket.OPEN){try{oldWs.send(JSON.stringify({type:'leave'}));}catch{}}
+  try{oldWs?.close();}catch{}try{oldDc?.close();}catch{}try{oldPc?.close();}catch{}
+  video.srcObject=null;screen.classList.remove('expanded');if(document.fullscreenElement)document.exitFullscreen?.().catch(()=>{});
+  $('workspace').hidden=true;$('pair').hidden=false;$('challengeBox').hidden=true;$('connect').disabled=false;$('code').disabled=false;
+  $('screenPlaceholder').hidden=false;$('connectionDot').classList.remove('online');mods.clear();document.querySelectorAll('[data-mod]').forEach(b=>b.setAttribute('aria-pressed','false'));setMode('tap');say(message);
+}
+function current(g){return generation===g;}
+function ensureGathered(conn){return new Promise((resolve,reject)=>{if(conn.iceGatheringState==='complete'){resolve();return;}const done=()=>{clearTimeout(timer);conn.removeEventListener('icegatheringstatechange',check);};const check=()=>{if(conn.iceGatheringState==='complete'){done();resolve();}};const timer=setTimeout(()=>{done();reject(new Error('接続候補の取得に失敗しました。'));},20000);conn.addEventListener('icegatheringstatechange',check);check();});}
+async function startRtc(g){
+  const response=await fetch('/config',{cache:'no-store'});if(!response.ok)throw new Error('設定の取得に失敗しました。');const config=await response.json();if(!current(g))return;
+  const conn=new RTCPeerConnection({iceServers:config.iceServers});pc=conn;
+  conn.addTransceiver('video',{direction:'recvonly'});
+  dc=conn.createDataChannel('control',{ordered:true});
+  dc.onopen=()=>{if(!current(g))return;$('sessionStatus').textContent='接続済み';$('connectionDot').classList.add('online');clearTimeout(timeout);timeout=setTimeout(()=>finish('30分の接続期限が終了しました。'),30*60*1000);};
+  dc.onclose=()=>{if(current(g))finish('操作接続が切断されました。');};
+  dc.onerror=()=>{if(current(g))finish('操作通信でエラーが発生しました。');};
+  conn.ontrack=e=>{if(!current(g))return;video.srcObject=e.streams[0]||new MediaStream([e.track]);video.play().catch(()=>{$('sessionStatus').textContent='映像を再生できません。';});};
+  conn.onconnectionstatechange=()=>{if(!current(g))return;if(['failed','disconnected','closed'].includes(conn.connectionState))finish('端末間の通信が切断されました。接続環境を確認してください。');};
+  await conn.setLocalDescription(await conn.createOffer());await ensureGathered(conn);if(!current(g))return;
+  offerSent=true;signal({type:'offer',sdp:conn.localDescription.sdp});
+}
+form.addEventListener('submit',e=>{
+  e.preventDefault();const code=$('code').value.replaceAll('-','').trim().toUpperCase();
+  if(!/^[A-F0-9]{12}$/.test(code)){say('12桁の接続コードを確認してください。');return;}
+  if(!window.RTCPeerConnection||!window.isSecureContext){say('HTTPSでサイトを開いてください。');return;}
+  const g=++generation;$('connect').disabled=true;$('code').disabled=true;say('PCに接続リクエストを送信しています…');
+  ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/ws');
+  ws.onopen=()=>{if(current(g))signal({type:'join',code});};
+  ws.onerror=()=>{if(current(g))finish('サーバーに接続できませんでした。');};
+  ws.onclose=()=>{if(current(g))finish('接続が終了しました。');};
+  ws.onmessage=async e=>{if(!current(g))return;try{
+    const d=JSON.parse(e.data);
+    if(d.type==='pending'){$('challenge').textContent=d.challenge;$('challengeBox').hidden=false;say('PC側の許可を待っています。');}
+    else if(d.type==='approved'){$('pair').hidden=true;$('workspace').hidden=false;$('sessionStatus').textContent='画面の接続中…';clearTimeout(timeout);timeout=setTimeout(()=>finish('端末間の接続が成立しませんでした。'),55000);await startRtc(g);}
+    else if(d.type==='answer'&&offerSent&&pc)await pc.setRemoteDescription({type:'answer',sdp:d.sdp});
+    else if(d.type==='ended'||d.type==='error')finish(d.reason||d.message||'接続終了');
+  }catch(err){if(current(g))finish(err.message||'接続できませんでした。');}};
+  timeout=setTimeout(()=>finish('応答がありません。'),65000);
+});
+video.addEventListener('playing',()=>{$('screenPlaceholder').hidden=true;});
+$('disconnect').addEventListener('click',()=>finish());
+$('cancel').addEventListener('click',()=>finish());
+function pos(e,clamp=false){const r=video.getBoundingClientRect();if(!video.videoWidth||!video.videoHeight||!r.width||!r.height)return null;const scale=Math.min(r.width/video.videoWidth,r.height/video.videoHeight),w=video.videoWidth*scale,h=video.videoHeight*scale;let x=(e.clientX-r.left-(r.width-w)/2)/w,y=(e.clientY-r.top-(r.height-h)/2)/h;if(!clamp&&(x<0||x>1||y<0||y>1))return null;return {x:Math.max(0,Math.min(1,x)),y:Math.max(0,Math.min(1,y))};}
+function setMode(m){release();mode=m;document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));}
+document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>setMode(b.dataset.mode)));
+screen.addEventListener('pointerdown',e=>{
+  if(e.target===$('exitFull')||pointer||!e.isPrimary||dc?.readyState!=='open')return;
+  const p=pos(e);if(!p)return;e.preventDefault();screen.focus({preventScroll:true});screen.setPointerCapture(e.pointerId);
+  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,drag:mode==='drag',moved:false};
+  if(mode==='drag')send({type:'down',...p});else if(mode==='move')send({type:'move',...p});
+});
+screen.addEventListener('pointermove',e=>{
+  if(!pointer||pointer.id!==e.pointerId)return;
+  if(Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)>7)pointer.moved=true;
+  const now=performance.now();if(now-lastMove<25)return;lastMove=now;
+  if(mode==='drag'||mode==='move'){const p=pos(e,true);if(p)send({type:'move',...p});}
+  else if(mode==='scroll'){const delta=e.clientY-pointer.lastY;if(Math.abs(delta)>12){send({type:'scroll',dy:Math.max(-5,Math.min(5,Math.round(delta/20)||Math.sign(delta)))});pointer.lastY=e.clientY;}}
+});
+screen.addEventListener('pointerup',e=>{
+  if(!pointer||pointer.id!==e.pointerId)return;const p=pos(e,true);
+  if(pointer.drag){if(p)send({type:'up',...p});send({type:'release'});}
+  else if(p&&!pointer.moved&&(mode==='tap'||mode==='right'))send({type:'click',button:mode==='right'?'right':'left',...p});
+  pointer=null;
+});
+screen.addEventListener('pointercancel',release);screen.addEventListener('lostpointercapture',release);
+screen.addEventListener('contextmenu',e=>e.preventDefault());
+screen.addEventListener('wheel',e=>{if(dc?.readyState!=='open')return;e.preventDefault();if(e.deltaY)send({type:'scroll',dy:-Math.max(-5,Math.min(5,Math.round(e.deltaY/50)||Math.sign(e.deltaY)))});},{passive:false});
+async function exitFull(){if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}screen.classList.remove('expanded');}
+$('exitFull').addEventListener('click',exitFull);
+$('fullscreen').addEventListener('click',async()=>{if(document.fullscreenElement||screen.classList.contains('expanded')){await exitFull();return;}if(screen.requestFullscreen){try{await screen.requestFullscreen();return;}catch{}}screen.classList.add('expanded');});
+function sendKey(key,extra=[]){send({type:'key',key,mods:[...new Set([...mods,...extra])]});mods.clear();document.querySelectorAll('[data-mod]').forEach(b=>b.setAttribute('aria-pressed','false'));}
+document.querySelectorAll('[data-mod]').forEach(b=>b.addEventListener('click',()=>{const m=b.dataset.mod;mods.has(m)?mods.delete(m):mods.add(m);b.setAttribute('aria-pressed',String(mods.has(m)));}));
+document.querySelectorAll('[data-key]').forEach(b=>b.addEventListener('click',()=>sendKey(b.dataset.key)));
+$('textForm').addEventListener('submit',e=>{e.preventDefault();const t=$('text').value;if(t&&send({type:'text',text:t}))$('text').value='';});
+screen.addEventListener('keydown',e=>{if(e.key==='Escape'&&(screen.classList.contains('expanded')||document.fullscreenElement)){exitFull();return;}if(e.isComposing||dc?.readyState!=='open')return;const m=[];if(e.ctrlKey)m.push('Ctrl');if(e.altKey)m.push('Alt');if(e.shiftKey)m.push('Shift');if(e.metaKey)m.push('Meta');if(/^(Enter|Backspace|Tab|Escape|Arrow(Up|Down|Left|Right)|Delete|Home|End|PageUp|PageDown|F([1-9]|1[0-2]))$/.test(e.key)||((e.ctrlKey||e.metaKey||e.altKey)&&/^[a-zA-Z0-9]$/.test(e.key))){e.preventDefault();sendKey(e.key,m);}else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();send({type:'text',text:e.key});}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&ws)finish('画面を離れたため接続を停止しました。');});
+window.addEventListener('pagehide',()=>{if(ws)finish();});window.addEventListener('blur',release);

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14171d">
+<title>PC-LINK — Remote Desktop</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/app.js" defer></script>
+</head>
+<body>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><span class="tag">Preview 0.1</span></header>
+<main>
+<section id="pair" class="pair">
+<div class="intro"><div class="eyebrow">REMOTE ACCESS</div><h1>あなたのPCを、<br>手元から。</h1><p>PCの専用ソフトに表示された接続コードを入力してください。</p><p><a href="https://github.com/morigu812-svg/PC-LINK#起動手順" target="_blank" rel="noopener noreferrer">PC側ソフトのセットアップ</a></p></div>
+<form id="form" class="panel"><label for="code">PCの接続コード</label><input id="code" type="text" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="14" required><button id="connect" class="primary" type="submit">接続する <span>→</span></button><p class="hint">PC側で接続を許可するまで、画面と操作権限は共有されません。</p></form>
+<div id="challengeBox" class="panel" hidden><small>PC側で確認番号を入力してください</small><div id="challenge" class="challenge"></div><p>自分のPCでのみ許可してください。</p><button id="cancel">キャンセル</button></div>
+<p id="status" class="status" role="status" aria-live="polite">接続待機中</p>
+</section>
+<section id="workspace" hidden>
+<div class="session-head"><div><span id="connectionDot" class="dot"></span><strong id="sessionStatus">接続準備中</strong></div><button id="disconnect" class="danger">切断</button></div>
+<div id="screen" class="screen" tabindex="0" aria-label="リモート画面。操作モードを選択してタップします。"><video id="video" autoplay playsinline muted></video><div id="screenPlaceholder" class="placeholder">PCの画面を待っています…</div><button id="exitFull" class="exitFull">画面を戻す</button></div>
+<div class="toolbar" aria-label="操作モード">
+<button data-mode="tap" aria-pressed="true">タップ</button><button data-mode="right" aria-pressed="false">右クリック</button><button data-mode="drag" aria-pressed="false">ドラッグ</button><button data-mode="move" aria-pressed="false">マウス移動</button><button data-mode="scroll" aria-pressed="false">スクロール</button><button id="fullscreen">全画面</button>
+</div>
+<div class="keyboard panel"><div class="keyrow"><button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-key="Backspace">⌫</button><button data-key="ArrowUp">↑</button><button data-key="ArrowLeft">←</button><button data-key="ArrowDown">↓</button><button data-key="ArrowRight">→</button><button data-key="Enter">Enter</button></div><div class="keyrow"><button data-mod="Ctrl" aria-pressed="false">Ctrl</button><button data-mod="Alt" aria-pressed="false">Alt / ⌥</button><button data-mod="Shift" aria-pressed="false">Shift</button><button data-mod="Meta" aria-pressed="false">⌘ / Win</button><button data-key="a">A</button><button data-key="c">C</button><button data-key="v">V</button><button data-key="z">Z</button><button data-key="s">S</button></div><form id="textForm" class="textForm"><input id="text" placeholder="PCに文字を入力" maxlength="500" autocomplete="off"><button type="submit" class="primary">入力</button></form><small>日本語入力はPC側のOS・入力環境によって異なります。</small></div>
+<p class="hint">接続は最大30分。画面を離れると安全のため操作を停止します。</p>
+</section>
+</main>
+<footer>PC-LINK <span>·</span> 自分のPC、または許可されたPC専用</footer>
+</body>
+</html>

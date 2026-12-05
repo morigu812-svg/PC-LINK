@@ -1,0 +1,72 @@
+import sys
+import unittest
+from pathlib import Path
+from aiohttp.test_utils import TestClient, TestServer
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from server import make_app
+
+class SignalingTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = TestClient(TestServer(make_app()))
+        await self.client.start_server()
+    async def asyncTearDown(self):
+        await self.client.close()
+    async def create_pair(self):
+        host = await self.client.ws_connect('/ws')
+        await host.send_json({'type':'host'})
+        registration = await host.receive_json(timeout=2)
+        self.assertEqual(registration['type'],'registered')
+        self.assertEqual(len(registration['code']),12)
+        viewer = await self.client.ws_connect('/ws')
+        await viewer.send_json({'type':'join','code':registration['code']})
+        pending = await viewer.receive_json(timeout=2)
+        request = await host.receive_json(timeout=2)
+        self.assertEqual(pending['challenge'],request['challenge'])
+        return host,viewer,registration['code'],pending['challenge']
+    async def test_full_approved_exchange(self):
+        host,viewer,code,challenge = await self.create_pair()
+        await host.send_json({'type':'approve','challenge':challenge})
+        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'approved')
+        self.assertEqual((await host.receive_json(timeout=2))['type'],'approved')
+        await viewer.send_json({'type':'offer','sdp':'test-offer'})
+        self.assertEqual((await host.receive_json(timeout=2))['sdp'],'test-offer')
+        await host.send_json({'type':'answer','sdp':'test-answer'})
+        self.assertEqual((await viewer.receive_json(timeout=2))['sdp'],'test-answer')
+        duplicate = await self.client.ws_connect('/ws')
+        await duplicate.send_json({'type':'join','code':code})
+        self.assertEqual((await duplicate.receive_json(timeout=2))['type'],'error')
+        await duplicate.close()
+        await viewer.send_json({'type':'leave'})
+        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
+    async def test_offer_before_approval(self):
+        host,viewer,_,_ = await self.create_pair()
+        await viewer.send_json({'type':'offer','sdp':'not allowed'})
+        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
+    async def test_incorrect_challenge(self):
+        host,viewer,_,challenge = await self.create_pair()
+        await host.send_json({'type':'approve','challenge': '000000' if challenge!='000000' else '111111'})
+        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ended')
+    async def test_decline(self):
+        host,viewer,_,_ = await self.create_pair()
+        await host.send_json({'type':'decline'})
+        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ended')
+    async def test_viewer_cannot_approve(self):
+        host,viewer,_,challenge = await self.create_pair()
+        await viewer.send_json({'type':'approve','challenge':challenge})
+        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
+    async def test_health_and_assets(self):
+        self.assertEqual(await (await self.client.get('/health')).json(),{'ok':True})
+        for path in ('/','/assets/app.js','/assets/style.css','/config'):
+            r=await self.client.get(path)
+            self.assertEqual(r.status,200)
+            self.assertIn('no-store',r.headers['Cache-Control'])
+    async def test_unknown_code(self):
+        viewer=await self.client.ws_connect('/ws')
+        await viewer.send_json({'type':'join','code':'000000000000'})
+        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'error')
+    async def test_cross_origin_denied(self):
+        with self.assertRaises(Exception):
+            await self.client.ws_connect('/ws',headers={'Origin':'https://example.invalid'})
+
+if __name__ == '__main__':
+    unittest.main()
