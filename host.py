@@ -177,9 +177,28 @@ async def run(url, *, approve=local_approval, notify=console_event):
     approved = False
     stop = asyncio.Event()
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.ws_connect(url_for(url), heartbeat=15, max_msg_size=131072) as ws:
+        target = url_for(url)
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=95, connect=30)) as session:
+            notify('status', 'HTTPS接続を確認中…（初回はサーバーの起動を待ちます）')
+            try:
+                async with session.get(url.rstrip('/') + '/health', allow_redirects=False) as response:
+                    if response.status != 200:
+                        raise RuntimeError(f'HTTPS接続に失敗しました [HTTP {response.status}]')
+                    if (await response.json()).get('ok') is not True:
+                        raise RuntimeError('接続サーバーの応答を確認できません [HTTP-PROTOCOL]')
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                raise RuntimeError(f'HTTPS接続に失敗しました [HTTP] {type(exc).__name__}: {exc}') from exc
+            notify('status', 'HTTPS成功 · WebSocketに接続しています…')
+            async with session.ws_connect(target, heartbeat=15, max_msg_size=131072) as ws:
                 await ws.send_json({'type': 'host'})
+                first = await ws.receive(timeout=20)
+                if first.type != aiohttp.WSMsgType.TEXT:
+                    raise RuntimeError('接続コードを取得できません [WS-REGISTER]')
+                registration = json.loads(first.data)
+                if registration.get('type') != 'registered':
+                    raise RuntimeError(registration.get('message', '接続コードを取得できません [WS-REGISTER]'))
+                code = registration['code']
+                notify('code', '-'.join(code[i:i+4] for i in range(0, 12, 4)))
                 async def incoming():
                     nonlocal pc, track, control, approved
                     async for msg in ws:
@@ -187,10 +206,7 @@ async def run(url, *, approve=local_approval, notify=console_event):
                             break
                         d = json.loads(msg.data)
                         kind = d.get('type')
-                        if kind == 'registered':
-                            code = d['code']
-                            notify('code', '-'.join(code[i:i+4] for i in range(0, 12, 4)))
-                        elif kind == 'request' and not approved:
+                        if kind == 'request' and not approved:
                             notify('status', '接続リクエスト：自分のiPadの確認番号を入力してください。')
                             if not await approve(d['challenge']):
                                 await ws.send_json({'type': 'decline'})
@@ -245,6 +261,12 @@ async def run(url, *, approve=local_approval, notify=console_event):
                     receiver.cancel()
                     stopper.cancel()
                     await asyncio.gather(receiver, stopper, return_exceptions=True)
+    except aiohttp.WSServerHandshakeError as exc:
+        raise RuntimeError(f'WebSocket接続に失敗しました [WS-HTTP-{exc.status}] {exc.message}') from exc
+    except asyncio.TimeoutError as exc:
+        raise RuntimeError('接続サーバーの応答がありません [WS-TIMEOUT]') from exc
+    except aiohttp.ClientError as exc:
+        raise RuntimeError(f'WebSocket通信に失敗しました [WS] {type(exc).__name__}: {exc}') from exc
     finally:
         if control:
             control.stop()

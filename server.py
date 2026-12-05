@@ -1,6 +1,7 @@
 """Single-process signaling server; no media or input relay."""
 import asyncio
 import json
+import logging
 import os
 import secrets
 import time
@@ -14,6 +15,7 @@ SESSION_TTL = 1800
 MAX_ROOMS = 100
 MAX_CLIENTS = 300
 STUN = 'stun:stun.l.google.com:19302'
+LOG = logging.getLogger('pc_link.signaling')
 
 class Room:
     def __init__(self, host):
@@ -62,9 +64,19 @@ async def websocket(request):
     if app['clients'] >= MAX_CLIENTS:
         raise web.HTTPServiceUnavailable()
     origin = request.headers.get('Origin')
-    if origin and origin not in {f'https://{request.host}', f'http://{request.host}'}:
+    allowed_origins = {f'https://{request.host}', f'http://{request.host}'}
+    public_url = os.getenv('RENDER_EXTERNAL_URL', '').rstrip('/')
+    if public_url.startswith('https://'):
+        allowed_origins.add(public_url)
+    if origin and origin not in allowed_origins:
+        LOG.warning('WebSocket rejected: origin mismatch')
         raise web.HTTPForbidden()
     ws = web.WebSocketResponse(heartbeat=15, max_msg_size=131072)
+    if not ws.can_prepare(request).ok:
+        LOG.warning('WebSocket upgrade missing or invalid; upgrade=%s connection=%s',
+                    request.headers.get('Upgrade', '').lower() == 'websocket',
+                    'upgrade' in request.headers.get('Connection', '').lower())
+        return web.json_response({'ok': False, 'error': 'WEBSOCKET_UPGRADE_REQUIRED'}, status=426)
     app['clients'] += 1
     code = None
     role = None
@@ -76,6 +88,9 @@ async def websocket(request):
         data = json.loads(first.data)
         if not isinstance(data, dict):
             return ws
+        if data.get('type') == 'probe':
+            await send(ws, type='ready')
+            return ws
         if data.get('type') == 'host':
             if len(app['rooms']) >= MAX_ROOMS:
                 await send(ws, type='error', message='サーバーが混雑しています。')
@@ -85,6 +100,7 @@ async def websocket(request):
                 code = secrets.token_hex(6).upper()
             app['rooms'][code] = Room(ws)
             role = 'host'
+            LOG.info('Host registered via WebSocket')
             await send(ws, type='registered', code=code, expires=PAIR_TTL)
         elif data.get('type') == 'join':
             val = data.get('code')
@@ -95,6 +111,7 @@ async def websocket(request):
                 return ws
             code = candidate
             role = 'viewer'
+            LOG.info('Viewer requested host approval')
             room.viewer = ws
             room.challenge = f'{secrets.randbelow(1000000):06d}'
             room.requested = time.monotonic()
@@ -146,7 +163,8 @@ async def websocket(request):
         if code and role:
             await end_room(app, code, '相手が切断しました。')
         app['clients'] -= 1
-        await ws.close()
+        if ws.prepared and not ws.closed:
+            await ws.close()
     return ws
 
 async def page(request):
@@ -180,4 +198,5 @@ def make_app():
     return app
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO, format='%(levelname)s %(name)s: %(message)s')
     web.run_app(make_app(), host=os.getenv('HOST', '127.0.0.1'), port=int(os.getenv('PORT', '8080')), access_log=None)

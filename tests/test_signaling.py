@@ -60,6 +60,23 @@ class SignalingTest(unittest.IsolatedAsyncioTestCase):
             r=await self.client.get(path)
             self.assertEqual(r.status,200)
             self.assertIn('no-store',r.headers['Cache-Control'])
+    async def test_plain_http_to_websocket_is_not_server_error(self):
+        r = await self.client.get('/ws')
+        self.assertEqual(r.status,426)
+        self.assertEqual((await r.json())['error'],'WEBSOCKET_UPGRADE_REQUIRED')
+        self.assertEqual(self.client.server.app['clients'],0)
+    async def test_websocket_probe_creates_no_room(self):
+        viewer = await self.client.ws_connect('/ws')
+        await viewer.send_json({'type':'probe'})
+        self.assertEqual(await viewer.receive_json(timeout=2),{'type':'ready'})
+        await viewer.close()
+        self.assertEqual(len(self.client.server.app['rooms']),0)
+    async def test_same_origin_websocket(self):
+        origin = str(self.client.make_url('/')).rstrip('/')
+        viewer = await self.client.ws_connect('/ws',headers={'Origin':origin})
+        await viewer.send_json({'type':'probe'})
+        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ready')
+        await viewer.close()
     async def test_unknown_code(self):
         viewer=await self.client.ws_connect('/ws')
         await viewer.send_json({'type':'join','code':'000000000000'})

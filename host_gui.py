@@ -65,7 +65,7 @@ class HostWindow:
         panel = ttk.Frame(root, padding=24)
         panel.pack(fill='both', expand=True)
         ttk.Label(panel, text='PC-LINK', style='Heading.TLabel').pack(anchor='w')
-        ttk.Label(panel, text='Remote Desktop · Preview 0.2').pack(anchor='w', pady=(0, 18))
+        ttk.Label(panel, text='Remote Desktop · Preview 0.2.1').pack(anchor='w', pady=(0, 18))
         self.state = tk.StringVar(value='停止中 · 画面は共有されていません')
         ttk.Label(panel, textvariable=self.state, wraplength=440).pack(anchor='w', fill='x', pady=(0, 12))
         ttk.Label(panel, text='iPadに入力する接続コード').pack(anchor='w')

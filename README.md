@@ -1,6 +1,6 @@
 # PC-LINK
 
-iPadのSafariから、自分のWindowsまたはMacを遠隔操作するための試作版（Preview 0.2）です。iPadにアプリをインストールする必要はありません。操作されるPCでは専用ホストを手動で起動します。
+iPadのSafariから、自分のWindowsまたはMacを遠隔操作するための試作版（Preview 0.2.1）です。iPadにアプリをインストールする必要はありません。操作されるPCでは専用ホストを手動で起動します。
 
 ## 起動手順
 
@@ -59,3 +59,6 @@ Safariで公開URLを開き、PCに表示された12桁の接続コードを入�
 python -m pip install -r requirements-server.txt
 python -m unittest discover -s tests -v
 ```
+
+## 接続できないとき
+Web版の「サーバー接続テスト」でHTTPSとWebSocketを確認できます。初回は無料サーバーの起動に時間がかかることがあります。HTTP/WSエラーコードを確認してください。管理されている端末やネットワークでは、管理者が許可した接続方法を利用してください。TLS検証やアクセス制限は無効にしないでください。

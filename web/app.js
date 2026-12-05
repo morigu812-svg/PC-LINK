@@ -3,6 +3,20 @@ const $=id=>document.getElementById(id);
 const status=$('status'), form=$('form'), video=$('video'), screen=$('screen');
 let ws=null, pc=null, dc=null, generation=0, mode='tap', pointer=null, mods=new Set(), lastMove=0, timeout=null, offerSent=false;
 const say=s=>{status.textContent=s;};
+const wsUrl=()=> (location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/ws';
+async function checkHttps(){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),90000);
+  try{
+    const r=await fetch('/health',{cache:'no-store',signal:controller.signal});
+    if(!r.ok)throw new Error('HTTPS接続エラー (HTTP '+r.status+')');
+    const data=await r.json();
+    if(data.ok!==true)throw new Error('接続サーバーの応答を確認できません。');
+  }catch(err){
+    if(err.name==='AbortError')throw new Error('サーバーの起動待ちがタイムアウトしました。再試行してください。');
+    throw err;
+  }finally{clearTimeout(timer);}
+}
 const signal=d=>{if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(d));};
 function send(d){if(dc?.readyState!=='open')return false;if(dc.bufferedAmount>65536 && d.type!=='release' && d.type!=='up')return false;try{dc.send(JSON.stringify(d));return true;}catch{return false;}}
 function release(){if(pointer?.drag)send({type:'release'});pointer=null;}
@@ -30,15 +44,19 @@ async function startRtc(g){
   await conn.setLocalDescription(await conn.createOffer());await ensureGathered(conn);if(!current(g))return;
   offerSent=true;signal({type:'offer',sdp:conn.localDescription.sdp});
 }
-form.addEventListener('submit',e=>{
+form.addEventListener('submit',async e=>{
   e.preventDefault();const code=$('code').value.replaceAll('-','').trim().toUpperCase();
   if(!/^[A-F0-9]{12}$/.test(code)){say('12桁の接続コードを確認してください。');return;}
   if(!window.RTCPeerConnection||!window.isSecureContext){say('HTTPSでサイトを開いてください。');return;}
-  const g=++generation;$('connect').disabled=true;$('code').disabled=true;say('PCに接続リクエストを送信しています…');
-  ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/ws');
-  ws.onopen=()=>{if(current(g))signal({type:'join',code});};
-  ws.onerror=()=>{if(current(g))finish('サーバーに接続できませんでした。');};
-  ws.onclose=()=>{if(current(g))finish('接続が終了しました。');};
+  const g=++generation;$('connect').disabled=true;$('code').disabled=true;say('接続サーバーを確認しています…（初回は時間がかかる場合があります）');
+  try{await checkHttps();}catch(err){if(current(g))finish('HTTPS接続に失敗しました [HTTP]：'+err.message);return;}
+  if(!current(g))return;
+  say('WebSocketに接続しています…');
+  let opened=false;
+  try{ws=new WebSocket(wsUrl());}catch(err){finish('WebSocketを開始できません [WS-INIT]：'+err.message);return;}
+  ws.onopen=()=>{if(current(g)){opened=true;say('PCに接続リクエストを送信しています…');clearTimeout(timeout);timeout=setTimeout(()=>finish('PCからの応答がありません [PAIR-TIMEOUT]。新しい接続コードで再試行してください。'),60000);signal({type:'join',code});}};
+  ws.onerror=()=>{if(current(g))finish(opened?'WebSocket通信が切断されました [WS-DISCONNECTED]。':'HTTPSには接続できましたがWebSocket接続に失敗しました [WS-HANDSHAKE]。許可されたネットワークで接続状態を確認してください。');};
+  ws.onclose=e=>{if(current(g))finish((opened?'接続が終了しました':'WebSocketを開始できませんでした')+' [WS-'+e.code+']');};
   ws.onmessage=async e=>{if(!current(g))return;try{
     const d=JSON.parse(e.data);
     if(d.type==='pending'){$('challenge').textContent=d.challenge;$('challengeBox').hidden=false;say('PC側の許可を待っています。');}
@@ -46,7 +64,30 @@ form.addEventListener('submit',e=>{
     else if(d.type==='answer'&&offerSent&&pc)await pc.setRemoteDescription({type:'answer',sdp:d.sdp});
     else if(d.type==='ended'||d.type==='error')finish(d.reason||d.message||'接続終了');
   }catch(err){if(current(g))finish(err.message||'接続できませんでした。');}};
-  timeout=setTimeout(()=>finish('応答がありません。'),65000);
+  timeout=setTimeout(()=>finish('WebSocket接続の応答がありません [WS-TIMEOUT]。'),30000);
+});
+$('diagnose').addEventListener('click',async()=>{
+  if($('connect').disabled)return;
+  const b=$('diagnose');b.disabled=true;$('connect').disabled=true;
+  const g=++generation;
+  let probe=null;
+  try{
+    say('接続テスト：HTTPSを確認中…');
+    await checkHttps();
+    if(!current(g))return;
+    say('接続テスト：HTTPS成功 / WebSocket確認中…');
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(new Error('WS-TIMEOUT')),15000);
+      const done=(err)=>{clearTimeout(timer);err?reject(err):resolve();};
+      probe=new WebSocket(wsUrl());
+      probe.onopen=()=>probe.send(JSON.stringify({type:'probe'}));
+      probe.onmessage=e=>{try{if(JSON.parse(e.data).type==='ready')done();else done(new Error('WS-PROTOCOL'));}catch{done(new Error('WS-PROTOCOL'));}};
+      probe.onerror=()=>done(new Error('WS-HANDSHAKE'));
+      probe.onclose=e=>done(new Error('WS-'+e.code));
+    });
+    if(current(g))say('接続テスト成功：HTTPS・WebSocketともに利用できます。PC側の接続コードを入力してください。');
+  }catch(err){if(current(g))say('接続テスト失敗：'+err.message);}
+  finally{try{probe?.close();}catch{}b.disabled=false;if(current(g))$('connect').disabled=false;}
 });
 video.addEventListener('playing',()=>{$('screenPlaceholder').hidden=true;});
 $('disconnect').addEventListener('click',()=>finish());
