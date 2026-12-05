@@ -54,3 +54,17 @@ class AudioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(states,['on','off'])
         finally:
             track.stop()
+
+    async def test_rapid_off_on_resumes_capture(self):
+        track=SystemAudioTrack()
+        try:
+            with patch.object(track,'_open'):
+                track.set_enabled(True)
+                await track.recv()
+                track.set_enabled(False)
+                track.set_enabled(True)
+                self.assertTrue(track.accepting.is_set())
+                track.buffer.append(b'\x01\x00'*1920)
+                self.assertTrue((await track.recv()).to_ndarray().any())
+        finally:
+            track.stop()

@@ -67,6 +67,10 @@ class SystemAudioTrack(AudioStreamTrack):
             if not enabled:
                 self.accepting.clear()
                 self.buffer.clear()
+            elif self.opened:
+                # Handle a rapid off/on before the next encoder read.
+                self.accepting.set()
+                self.on_state('on')
     def _open(self):
         import pyaudiowpatch as pa
         self.manager=pa.PyAudio()
@@ -114,6 +118,7 @@ class SystemAudioTrack(AudioStreamTrack):
                     raise MediaStreamError
                 self.opened=True
                 if self.enabled:
+                    self.accepting.set()
                     self.on_state('on')
             except asyncio.CancelledError:
                 raise

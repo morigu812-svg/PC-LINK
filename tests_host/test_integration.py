@@ -20,6 +20,15 @@ class SyntheticTrack(VideoStreamTrack):
         super().__init__()
         self.monitor={'left':0,'top':0,'width':640,'height':480}
 
+class SyntheticAudioTrack(AudioStreamTrack):
+    def __init__(self,on_state):
+        super().__init__()
+        self.enabled=False
+        self.on_state=on_state
+    def set_enabled(self,enabled):
+        self.enabled=enabled
+        self.on_state('on' if enabled else 'off')
+
 class HostIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_authenticated_host_to_viewer_and_disconnect(self):
         waiting=asyncio.Event()
@@ -47,6 +56,8 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         motion_open=asyncio.Event()
         capabilities=asyncio.Event()
         cursor_reply=asyncio.Event()
+        audio_enabled=asyncio.Event()
+        audio_disabled=asyncio.Event()
         @motion.on('open')
         def on_motion_open():
             motion_open.set()
@@ -56,6 +67,9 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
             data=json.loads(value)
             if data.get('type')=='capabilities' and data.get('motion') and data.get('cursorSync') and data.get('cursor')=={'x':0.4,'y':0.6}:
                 capabilities.set()
+            if data.get('type')=='audio-state':
+                if data.get('state')=='on':audio_enabled.set()
+                if data.get('state')=='off':audio_disabled.set()
             if data.get('type')=='cursor' and data.get('request')==42 and data.get('cursor')=={'x':0.4,'y':0.6}:
                 cursor_reply.set()
         @channel.on('open')
@@ -63,7 +77,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
             opened.set()
         async with TestClient(TestServer(make_app(PASSWORD))) as client:
             origin=str(client.make_url('/')).rstrip('/')
-            with patch.object(host,'audio_supported',return_value=True), patch.object(host,'SystemAudioTrack',side_effect=lambda **kw:AudioStreamTrack()) as audio, patch.object(host,'DesktopTrack',side_effect=SyntheticTrack) as capture, patch.object(host,'Control') as control, patch.object(host,'RTCPeerConnection',side_effect=lambda *a,**k:RTCPeerConnection(RTCConfiguration(iceServers=[]))):
+            with patch.object(host,'audio_supported',return_value=True), patch.object(host,'SystemAudioTrack',side_effect=SyntheticAudioTrack) as audio, patch.object(host,'DesktopTrack',side_effect=SyntheticTrack) as capture, patch.object(host,'Control') as control, patch.object(host,'RTCPeerConnection',side_effect=lambda *a,**k:RTCPeerConnection(RTCConfiguration(iceServers=[]))):
                 control.return_value.cursor_snapshot.return_value={'x':0.4,'y':0.6}
                 task=asyncio.create_task(host.run(origin,PASSWORD,notify=notify))
                 try:
@@ -83,6 +97,10 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     await viewer.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type='answer'))
                     await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait(),audio_frame.wait(),motion_open.wait(),capabilities.wait()),20)
                     audio.assert_called_once()
+                    channel.send('{"type":"audio","enabled":true}')
+                    await asyncio.wait_for(audio_enabled.wait(),5)
+                    channel.send('{"type":"audio","enabled":false}')
+                    await asyncio.wait_for(audio_disabled.wait(),5)
                     channel.send('{"type":"cursor","request":42}')
                     await asyncio.wait_for(cursor_reply.wait(),5)
                     channel.send('{"type":"move","x":0.5,"y":0.5}')
