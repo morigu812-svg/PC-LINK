@@ -141,6 +141,7 @@ class Control:
         self.held = False
         self.last_drag = 0.0
         self.times = deque()
+        self.motion_times = deque()
         self.last_pointer_seq = -1
         self.closed = False
     def release(self):
@@ -187,12 +188,13 @@ class Control:
                 self.release()
                 return
             now = time.monotonic()
-            while self.times and now - self.times[0] >= 1:
-                self.times.popleft()
+            budget = self.motion_times if kind == 'move' else self.times
+            while budget and now - budget[0] >= 1:
+                budget.popleft()
             if kind != 'up':
-                if len(self.times) >= 100:
+                if len(budget) >= (120 if kind == 'move' else 100):
                     return
-                self.times.append(now)
+                budget.append(now)
             if kind in ('move', 'click', 'down', 'up'):
                 if type(seq) is int and 0 <= seq < 2**53:
                     self.last_pointer_seq = max(self.last_pointer_seq, seq)

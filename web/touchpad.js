@@ -9,7 +9,7 @@
     }
     reset(){
       this.points.clear();
-      this.multi=false;this.blocked=false;this.moved=false;this.dragging=false;
+      this.multi=false;this.blocked=false;this.moved=false;this.dragging=false;this.tapAllowed=true;
       this.start=0;this.maxTravel=0;this.scrollX=0;this.scrollY=0;
     }
     down(id,x,y,now){
@@ -18,7 +18,8 @@
       if(this.points.size===1){
         if(this.dragging){this.actions.up();this.dragging=false;this.blocked=true;}
         this.multi=true;
-        if(this.moved||now-this.start>320)this.blocked=true;
+        // A late second finger may still scroll; it must not become a right click.
+        if(this.moved||now-this.start>320)this.tapAllowed=false;
       }else if(this.points.size>=2){this.multi=true;this.blocked=true;}
       this.points.set(id,{x,y,startX:x,startY:y});
     }
@@ -62,16 +63,32 @@
       this.points.delete(id);
       if(this.points.size)return;
       if(this.dragging)this.actions.up();
-      else if(!this.blocked&&!this.moved&&this.maxTravel<=(this.multi?7:5)&&now-this.start<=320){
+      else if(this.tapAllowed&&!this.blocked&&!this.moved&&this.maxTravel<=(this.multi?7:5)&&now-this.start<=320){
         this.actions.click(this.multi?'right':'left');
       }
       this.reset();
     }
     cancel(){
-      if(this.dragging)this.actions.up();
+      if(this.dragging)(this.actions.cancel||this.actions.up)();
       this.reset();
     }
   }
+  class TouchContacts {
+    constructor(cancel){this.ids=new Set();this.cancel=cancel;}
+    clear(){this.ids.clear();}
+    reconcile(active,ending=[]){
+      const live=new Set(active);
+      const final=new Set(ending);
+      if([...this.ids].some(id=>!live.has(id)&&!final.has(id))){
+        this.clear();this.cancel();return false;
+      }
+      return true;
+    }
+    add(id){this.ids.add(id);}
+    remove(id){this.ids.delete(id);}
+    has(id){return this.ids.has(id);}
+  }
+  TouchpadGesture.TouchContacts=TouchContacts;
   if(typeof module!=='undefined'&&module.exports)module.exports=TouchpadGesture;
   else root.TouchpadGesture=TouchpadGesture;
 })(typeof globalThis!=='undefined'?globalThis:this);

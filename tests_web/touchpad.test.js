@@ -47,3 +47,33 @@ test('one finger remaining after scroll cannot move or click',()=>{
   const {g,events}=setup();g.down(1,0,0,0);g.down(2,30,0,10);g.move(1,0,40);g.up(1,0,40,120);g.move(2,100,100);g.up(2,100,100,150);
   assert(events.every(e=>e[0]==='scroll'));
 });
+
+test('a second finger added after movement can scroll without right click',()=>{
+  const {g,events}=setup();g.down(1,0,0,0);g.move(1,20,0);g.down(2,60,0,500);
+  g.move(1,20,32);g.move(2,60,32);g.up(1,20,32,600);g.up(2,60,32,610);
+  assert.deepEqual(events,[['move',20,0,false],['scroll',0,1],['scroll',0,1]]);
+});
+test('lost touch end cancels the stale gesture and next contact works',()=>{
+  const {g,events}=setup();
+  const contacts=new TouchpadGesture.TouchContacts(()=>g.cancel());
+  contacts.add('touch:1');g.down(1,10,10,0);g.hold(430);
+  assert.equal(contacts.reconcile([]),false);
+  assert.equal(g.points.size,0);assert.equal(contacts.ids.size,0);
+  contacts.add('touch:2');g.down(2,20,20,500);g.up(2,20,20,550);
+  assert.deepEqual(events,[['down'],['up'],['click','left']]);
+});
+test('normal touchend is not interpreted as a lost contact',()=>{
+  let cancelled=0;
+  const contacts=new TouchpadGesture.TouchContacts(()=>cancelled++);
+  contacts.add('touch:1');contacts.add('touch:2');
+  assert.equal(contacts.reconcile(['touch:2'],['touch:1']),true);
+  contacts.remove('touch:1');
+  assert.equal(contacts.reconcile([],['touch:2']),true);
+  assert.equal(cancelled,0);
+});
+test('cancel uses release-only action if provided',()=>{
+  const events=[];
+  const g=new TouchpadGesture({move:()=>{},click:()=>{},down:()=>true,up:()=>events.push('up'),cancel:()=>events.push('release'),scroll:()=>{}});
+  g.down(1,10,10,0);g.hold(430);g.cancel();
+  assert.deepEqual(events,['release']);
+});

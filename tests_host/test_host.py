@@ -28,6 +28,11 @@ class InputTests(unittest.TestCase):
         self.control.stop()
         self.control.handle('{"type":"text","text":"test"}')
         self.keyboard.return_value.type.assert_not_called()
+    def test_motion_budget_does_not_starve_click(self):
+        for i in range(140):
+            self.control.handle('{"type":"move","x":0.2,"y":0.2}')
+        self.control.handle('{"type":"click","button":"left","x":0.5,"y":0.5}')
+        self.mouse.return_value.click.assert_called_once_with(host.mouse.Button.left,1)
     def test_cursor_snapshot(self):
         self.mouse.return_value.position=(50,25)
         point=self.control.cursor_snapshot()
