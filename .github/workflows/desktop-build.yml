@@ -61,13 +61,39 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Configure static OpenSSL for Intel Mac
+        if: matrix.target == 'macOS-Intel'
+        shell: bash
+        run: |
+          prefix="$(brew --prefix openssl@3)"
+          if [[ ! -f "$prefix/lib/libssl.a" || ! -f "$prefix/lib/libcrypto.a" ]]; then
+            brew install openssl@3
+            prefix="$(brew --prefix openssl@3)"
+          fi
+          test -f "$prefix/lib/libssl.a"
+          test -f "$prefix/lib/libcrypto.a"
+          rustc --version
+          echo "OPENSSL_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "OPENSSL_STATIC=1" >> "$GITHUB_ENV"
+          echo "PIP_NO_BINARY=cryptography" >> "$GITHUB_ENV"
       - name: Install build dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-host.txt "pyinstaller>=6.12,<7"
+          python -m pip install --no-cache-dir -r requirements-host.txt "pyinstaller>=6.12,<7"
+          python -m pip check
           python -m py_compile host.py host_gui.py signaling.py
           python host_gui.py --self-test
           python -m unittest discover -s tests_host -v
+      - name: Verify Intel Mac cryptography linkage
+        if: matrix.target == 'macOS-Intel'
+        shell: bash
+        run: |
+          binding="$(python -c 'from cryptography.hazmat.bindings import _rust; print(_rust.__file__)')"
+          otool -L "$binding"
+          if otool -L "$binding" | grep -E '/lib(ssl|crypto)[^[:space:]]*\.dylib'; then
+            echo "::error::cryptography must not depend on a dynamic OpenSSL library"
+            exit 1
+          fi
       - name: Build and verify Windows executable
         if: runner.os == 'Windows'
         shell: pwsh
@@ -83,6 +109,15 @@ jobs:
         shell: bash
         run: |
           python -m PyInstaller --noconfirm --clean --onedir --windowed --name PC-LINK --osx-bundle-identifier io.github.morigu812.pc-link --collect-all aiortc --collect-all av --collect-all keyring --hidden-import keyring.backends.macOS --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin host_gui.py
+          if [[ "${{ matrix.target }}" == "macOS-Intel" ]]; then
+            binding="$(find dist/PC-LINK.app/Contents -name '_rust.abi3.so' -print -quit)"
+            test -n "$binding"
+            otool -L "$binding"
+            if otool -L "$binding" | grep -E '/lib(ssl|crypto)[^[:space:]]*\.dylib'; then
+              echo "::error::Packaged cryptography has a dynamic OpenSSL dependency"
+              exit 1
+            fi
+          fi
           ./dist/PC-LINK.app/Contents/MacOS/PC-LINK --self-test
           mkdir -p out
           ditto -c -k --sequesterRsrc --keepParent dist/PC-LINK.app out/PC-LINK-${{ matrix.target }}.zip
@@ -94,9 +129,9 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: package
+    needs: [verify, package]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.package.result == 'success' || needs.package.result == 'failure') && github.ref == 'refs/heads/main' }}
     permissions:
       contents: write
     steps:
@@ -112,5 +147,33 @@ jobs:
         shell: bash
         run: |
           cd downloads
-          sha256sum PC-LINK-* > SHA256SUMS.txt
-          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" PC-LINK-* SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK 0.4.2 Preview ${GITHUB_RUN_NUMBER}" --notes "Experimental Windows/macOS packages. Import smoke tests passed on the build runners; real device remote-control testing is not yet complete. Windows executables are unsigned; macOS applications are ad-hoc signed and not notarized. Only run on computers you own or have explicit permission to operate. First-time owner authentication is required. The visible PC application automatically waits when launched with saved OS credentials. Closing it stops sharing."
+          shopt -s nullglob
+          assets=()
+          missing=()
+          for f in PC-LINK-Windows-x64.exe PC-LINK-macOS-AppleSilicon.zip PC-LINK-macOS-Intel.zip; do
+            if [[ -s "$f" ]]; then
+              assets+=("$f")
+            else
+              missing+=("$f")
+            fi
+          done
+          if (( ${#assets[@]} == 0 )); then
+            echo "::error::No verified desktop packages are available"
+            exit 1
+          fi
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          {
+            echo "Experimental PC-LINK 0.4.2 packages (build fix)."
+            echo
+            echo "Available packages passed the platform tests and packaged startup checks:"
+            printf -- '- %s\n' "${assets[@]}"
+            if (( ${#missing[@]} > 0 )); then
+              echo
+              echo "Unavailable packages (not published):"
+              printf -- '- %s\n' "${missing[@]}"
+              echo "::warning::Some platforms failed; publishing only verified packages" >&2
+            fi
+            echo
+            echo "Real-device remote-control testing is still required. Windows executables are unsigned; macOS applications are ad-hoc signed and not notarized. First-time owner authentication is required."
+          } > release-notes.md
+          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "${assets[@]}" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK 0.4.2 Preview ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md

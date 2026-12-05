@@ -285,6 +285,14 @@ def main():
         host.configure_platform()
         assert host.url_for(URL)=='wss://pc-link-remote.onrender.com/ws'
         assert tk.Tcl().eval('info patchlevel')
+        # Exercise both Python TLS and the WebRTC cryptography backend in the bundle.
+        import ssl
+        from cryptography.hazmat.backends.openssl.backend import backend
+        from aiortc import RTCCertificate
+        assert ssl.create_default_context().check_hostname
+        assert backend.openssl_version_text()
+        certificate = RTCCertificate.generateCertificate()
+        assert certificate.getFingerprints()
         assert valid_password('test-only-strong-password-1234')
         assert not valid_password('short')
         return
