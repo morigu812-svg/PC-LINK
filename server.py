@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 PAIR_TTL = 300
 APPROVAL_TTL = 45
 SESSION_TTL = 1800
+NEGOTIATION_TTL = 65
 MAX_ROOMS = 100
 MAX_CLIENTS = 300
 STUN = 'stun:stun.l.google.com:19302'
@@ -41,14 +42,23 @@ async def end_room(app, code, reason):
         await asyncio.gather(*(send(w, type='ended', reason=reason) for w in (room.host, room.viewer)))
         await asyncio.gather(*(w.close() for w in (room.host, room.viewer) if w and not w.closed), return_exceptions=True)
 
+def expired(room, now=None):
+    now = time.monotonic() if now is None else now
+    if room.phase == 'waiting':
+        return now - room.created >= PAIR_TTL
+    if room.phase == 'pending':
+        return now - room.requested >= APPROVAL_TTL
+    if room.approved is not None:
+        limit = NEGOTIATION_TTL if room.phase in ('approved','offered') else SESSION_TTL
+        return now - room.approved >= limit
+    return True
+
 async def janitor(app):
     while True:
         await asyncio.sleep(2)
         now = time.monotonic()
         for code, room in list(app['rooms'].items()):
-            if (room.phase == 'waiting' and now-room.created > PAIR_TTL
-                or room.phase == 'pending' and now-room.requested > APPROVAL_TTL
-                or room.approved is not None and now-room.approved > SESSION_TTL):
+            if expired(room, now):
                 await end_room(app, code, '接続期限が切れました。')
 
 async def lifecycle(app):
@@ -106,7 +116,7 @@ async def websocket(request):
             val = data.get('code')
             candidate = val.replace('-', '').strip().upper() if isinstance(val, str) else ''
             room = app['rooms'].get(candidate)
-            if not room or room.phase != 'waiting' or time.monotonic()-room.created > PAIR_TTL:
+            if not room or room.phase != 'waiting' or expired(room):
                 await send(ws, type='error', message='コードが無効、使用済み、または期限切れです。')
                 return ws
             code = candidate
@@ -133,6 +143,8 @@ async def websocket(request):
             if kind == 'leave':
                 break
             async with room.lock:
+                if app['rooms'].get(code) is not room or expired(room):
+                    break
                 if kind == 'approve' and role == 'host' and room.phase == 'pending':
                     if time.monotonic()-room.requested > APPROVAL_TTL or data.get('challenge') != room.challenge:
                         break
@@ -160,15 +172,23 @@ async def websocket(request):
     except (asyncio.TimeoutError, ValueError, TypeError, ConnectionError, RuntimeError):
         pass
     finally:
-        if code and role:
-            await end_room(app, code, '相手が切断しました。')
-        app['clients'] -= 1
-        if ws.prepared and not ws.closed:
-            await ws.close()
+        try:
+            if code and role:
+                await end_room(app, code, '相手が切断しました。')
+            if ws.prepared and not ws.closed:
+                await ws.close()
+        finally:
+            app['clients'] -= 1
     return ws
 
 async def page(request):
     return web.FileResponse(ROOT/'web'/'index.html')
+
+async def javascript(request):
+    return web.FileResponse(ROOT/'web'/'app.js')
+
+async def stylesheet(request):
+    return web.FileResponse(ROOT/'web'/'style.css')
 
 async def health(request):
     return web.json_response({'ok': True})
@@ -194,7 +214,8 @@ def make_app():
     app.router.add_get('/health', health)
     app.router.add_get('/config', config)
     app.router.add_get('/ws', websocket)
-    app.router.add_static('/assets', ROOT/'web', show_index=False)
+    app.router.add_get('/assets/app.js', javascript)
+    app.router.add_get('/assets/style.css', stylesheet)
     return app
 
 if __name__ == '__main__':

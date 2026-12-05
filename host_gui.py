@@ -55,6 +55,7 @@ class HostWindow:
         self.approval = False
         self.closing = False
         self.error = False
+        self.final_status = None
         root.title('PC-LINK')
         root.geometry('520x490')
         root.minsize(460, 460)
@@ -65,7 +66,7 @@ class HostWindow:
         panel = ttk.Frame(root, padding=24)
         panel.pack(fill='both', expand=True)
         ttk.Label(panel, text='PC-LINK', style='Heading.TLabel').pack(anchor='w')
-        ttk.Label(panel, text='Remote Desktop · Preview 0.2.1').pack(anchor='w', pady=(0, 18))
+        ttk.Label(panel, text='Remote Desktop · Preview 0.2.2').pack(anchor='w', pady=(0, 18))
         self.state = tk.StringVar(value='停止中 · 画面は共有されていません')
         ttk.Label(panel, textvariable=self.state, wraplength=440).pack(anchor='w', fill='x', pady=(0, 12))
         ttk.Label(panel, text='iPadに入力する接続コード').pack(anchor='w')
@@ -127,6 +128,7 @@ class HostWindow:
         if self.thread and self.thread.is_alive():
             return
         self.error = False
+        self.final_status = None
         self.answers = queue.Queue()
         self.cancel = threading.Event()
         self.code.set('---- ---- ----')
@@ -180,9 +182,11 @@ class HostWindow:
                         self.state.set('共有中 · 停止するには下のボタンを押してください')
                     else:
                         self.state.set(value)
+                        if kind == 'stopped':
+                            self.final_status = value
                 elif kind == 'error':
                     self.error = True
-                    self.state.set('エラー · 共有を停止しました')
+                    self.state.set('エラー · ' + value[:220])
                     if not self.closing:
                         messagebox.showerror('接続できませんでした', value, parent=self.root)
                 elif kind == 'finished':
@@ -190,14 +194,15 @@ class HostWindow:
                     self.copy.configure(state='disabled')
                     self.set_approval(False)
                     self.stop_button.configure(state='disabled')
-                    self.start_button.configure(state='normal' if not self.closing else 'disabled')
                     if not self.error:
-                        self.state.set('停止中 · 画面は共有されていません')
+                        self.state.set(self.final_status or '停止中 · 画面は共有されていません')
         except queue.Empty:
             pass
         if self.closing and (not self.thread or not self.thread.is_alive()):
             self.root.destroy()
         else:
+            if self.thread and not self.thread.is_alive() and self.stop_button.instate(['disabled']):
+                self.start_button.configure(state='normal')
             self.root.after(80, self.poll)
 
 def main():

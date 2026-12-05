@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from aiohttp.test_utils import TestClient, TestServer
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import make_app
+from server import make_app, PAIR_TTL, APPROVAL_TTL, NEGOTIATION_TTL
 
 class SignalingTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -77,6 +77,39 @@ class SignalingTest(unittest.IsolatedAsyncioTestCase):
         await viewer.send_json({'type':'probe'})
         self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ready')
         await viewer.close()
+    async def test_expired_pair_code(self):
+        host = await self.client.ws_connect('/ws')
+        await host.send_json({'type':'host'})
+        code = (await host.receive_json(timeout=2))['code']
+        self.client.server.app['rooms'][code].created -= PAIR_TTL + 1
+        viewer = await self.client.ws_connect('/ws')
+        await viewer.send_json({'type':'join','code':code})
+        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'error')
+        await host.close()
+    async def test_expired_approval(self):
+        host,viewer,code,challenge = await self.create_pair()
+        self.client.server.app['rooms'][code].requested -= APPROVAL_TTL + 1
+        await host.send_json({'type':'approve','challenge':challenge})
+        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ended')
+    async def test_expired_negotiation(self):
+        host,viewer,code,challenge = await self.create_pair()
+        await host.send_json({'type':'approve','challenge':challenge})
+        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'approved')
+        self.assertEqual((await host.receive_json(timeout=2))['type'],'approved')
+        self.client.server.app['rooms'][code].approved -= NEGOTIATION_TTL + 1
+        await viewer.send_json({'type':'offer','sdp':'late-offer'})
+        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
+    async def test_disconnect_while_waiting_for_approval(self):
+        host,viewer,_,_ = await self.create_pair()
+        await viewer.close()
+        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
+    async def test_bad_json_closes_session(self):
+        host,viewer,_,_ = await self.create_pair()
+        await viewer.send_str('{bad json')
+        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
+    async def test_assets_are_allowlisted(self):
+        for path in ('/assets/index.html','/assets/../server.py','/assets/unknown'):
+            self.assertEqual((await self.client.get(path)).status,404)
     async def test_unknown_code(self):
         viewer=await self.client.ws_connect('/ws')
         await viewer.send_json({'type':'join','code':'000000000000'})

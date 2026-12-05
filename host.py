@@ -18,6 +18,7 @@ import mss
 import numpy as np
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
 from pynput import keyboard, mouse
+from signaling import receive_messages
 
 STUN = 'stun:stun.l.google.com:19302'
 KEYS = {'Enter': 'enter', 'Backspace': 'backspace', 'Tab': 'tab', 'Escape': 'esc',
@@ -41,10 +42,18 @@ def normalized(v):
     return v
 
 class DesktopTrack(VideoStreamTrack):
-    def __init__(self, fps=15):
+    def __init__(self, fps=15, on_error=None):
         super().__init__()
         self.capture = mss.mss()
-        self.monitor = dict(self.capture.monitors[1])
+        self.on_error = on_error
+        self.capture_closed = False
+        try:
+            if len(self.capture.monitors) < 2:
+                raise RuntimeError('操作できるディスプレイがありません [DISPLAY]')
+            self.monitor = dict(self.capture.monitors[1])
+        except Exception:
+            self.stop()
+            raise
         self.interval = 1 / fps
         self.next_frame = time.monotonic()
         self.started = self.next_frame
@@ -52,17 +61,27 @@ class DesktopTrack(VideoStreamTrack):
         await asyncio.sleep(max(0, self.next_frame-time.monotonic()))
         self.next_frame = max(self.next_frame + self.interval, time.monotonic())
         pts, base = round((time.monotonic()-self.started)*90000), Fraction(1, 90000)
-        frame = av.VideoFrame.from_ndarray(np.asarray(self.capture.grab(self.monitor)), format='bgra')
-        ratio = min(1, 1280 / frame.width, 720 / frame.height)
-        frame = frame.reformat(width=max(2, int(frame.width*ratio)//2*2), height=max(2, int(frame.height*ratio)//2*2), format='yuv420p')
-        frame.pts, frame.time_base = pts, base
-        return frame
+        try:
+            if self.readyState != 'live':
+                raise RuntimeError('capture stopped')
+            frame = av.VideoFrame.from_ndarray(np.asarray(self.capture.grab(self.monitor)), format='bgra')
+            ratio = min(1, 1280 / frame.width, 720 / frame.height)
+            frame = frame.reformat(width=max(2, int(frame.width*ratio)//2*2), height=max(2, int(frame.height*ratio)//2*2), format='yuv420p')
+            frame.pts, frame.time_base = pts, base
+            return frame
+        except Exception:
+            if self.readyState == 'live' and self.on_error:
+                self.on_error()
+            self.stop()
+            raise
     def stop(self):
         super().stop()
-        try:
-            self.capture.close()
-        except Exception:
-            pass
+        if not self.capture_closed:
+            self.capture_closed = True
+            try:
+                self.capture.close()
+            except Exception:
+                pass
 
 class Control:
     def __init__(self, bounds):
@@ -70,6 +89,7 @@ class Control:
         self.mouse = mouse.Controller()
         self.keyboard = keyboard.Controller()
         self.held = False
+        self.last_drag = 0.0
         self.times = []
         self.closed = False
     def release(self):
@@ -82,6 +102,9 @@ class Control:
     def stop(self):
         self.closed = True
         self.release()
+    def check_drag(self):
+        if self.held and time.monotonic() - self.last_drag > 8:
+            self.release()
     def position(self, data):
         b = self.bounds
         x, y = normalized(data.get('x')), normalized(data.get('y'))
@@ -103,14 +126,26 @@ class Control:
                 return
             self.times.append(now)
             if kind in ('move', 'click', 'down', 'up'):
+                if kind == 'up':
+                    try:
+                        self.position(d)
+                    finally:
+                        self.release()
+                    return
                 self.position(d)
                 if kind == 'click' and not self.held:
-                    self.mouse.click(mouse.Button.right if d.get('button') == 'right' else mouse.Button.left, 1)
+                    if d.get('button') not in ('left', 'right'):
+                        return
+                    count = d.get('count', 1)
+                    if type(count) is not int or count not in (1, 2):
+                        return
+                    self.mouse.click(mouse.Button.right if d.get('button') == 'right' else mouse.Button.left, count)
                 elif kind == 'down' and not self.held:
                     self.mouse.press(mouse.Button.left)
                     self.held = True
-                elif kind == 'up':
-                    self.release()
+                    self.last_drag = now
+                elif kind == 'move' and self.held:
+                    self.last_drag = now
             elif kind == 'scroll':
                 n = d.get('dy')
                 if type(n) is int and -5 <= n <= 5:
@@ -143,9 +178,9 @@ class Control:
                 finally:
                     for mk in reversed(pressed):
                         self.keyboard.release(mk)
-        except (ValueError, TypeError, AttributeError, OSError) as exc:
+        except Exception:
+            # Malformed input or denied OS permission must not leave a button held.
             self.release()
-            print(f'操作できない入力を無視しました: {type(exc).__name__}', flush=True)
 
 async def local_approval(challenge):
     result = queue.Queue()
@@ -176,6 +211,13 @@ async def run(url, *, approve=local_approval, notify=console_event):
     control = None
     approved = False
     stop = asyncio.Event()
+    terminal_reason = None
+    def capture_failed():
+        nonlocal terminal_reason
+        terminal_reason = '画面の取得に失敗しました。PCの画面収録権限とディスプレイを確認してください [CAPTURE]'
+        if control:
+            control.stop()
+        stop.set()
     try:
         target = url_for(url)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=95, connect=30)) as session:
@@ -197,28 +239,36 @@ async def run(url, *, approve=local_approval, notify=console_event):
                 registration = json.loads(first.data)
                 if registration.get('type') != 'registered':
                     raise RuntimeError(registration.get('message', '接続コードを取得できません [WS-REGISTER]'))
-                code = registration['code']
+                code = registration.get('code')
+                if not isinstance(code, str) or not re.fullmatch(r'[0-9A-F]{12}', code):
+                    raise RuntimeError('不正な接続コードです [WS-REGISTER]')
                 notify('code', '-'.join(code[i:i+4] for i in range(0, 12, 4)))
+                messages = asyncio.Queue(maxsize=16)
                 async def incoming():
-                    nonlocal pc, track, control, approved
-                    async for msg in ws:
-                        if msg.type != aiohttp.WSMsgType.TEXT:
-                            break
-                        d = json.loads(msg.data)
+                    nonlocal pc, track, control, approved, terminal_reason
+                    while True:
+                        d = await messages.get()
                         kind = d.get('type')
                         if kind == 'request' and not approved:
                             notify('status', '接続リクエスト：自分のiPadの確認番号を入力してください。')
-                            if not await approve(d['challenge']):
+                            challenge = d.get('challenge')
+                            if not isinstance(challenge, str) or not re.fullmatch(r'[0-9]{6}', challenge):
+                                raise RuntimeError('不正な確認番号です [WS-PROTOCOL]')
+                            if not await approve(challenge):
+                                terminal_reason = '接続を許可しませんでした。新しいコードで再試行してください。'
                                 await ws.send_json({'type': 'decline'})
                                 break
                             approved = True
-                            await ws.send_json({'type': 'approve', 'challenge': d['challenge']})
+                            await ws.send_json({'type': 'approve', 'challenge': challenge})
                             notify('sharing', '画面・操作の共有を許可しました。いつでも停止できます。')
-                        elif kind == 'approved':
+                        elif kind == 'approved' and approved:
                             pass
                         elif kind == 'offer' and approved and pc is None:
+                            sdp = d.get('sdp')
+                            if not isinstance(sdp, str) or not 0 < len(sdp) <= 100000:
+                                raise RuntimeError('不正な接続情報です [RTC-SDP]')
                             pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(urls=STUN)]))
-                            track = DesktopTrack()
+                            track = DesktopTrack(on_error=capture_failed)
                             control = Control(track.monitor)
                             channel_accepted = False
                             @pc.on('datachannel')
@@ -241,26 +291,39 @@ async def run(url, *, approve=local_approval, notify=console_event):
                                 if pc.connectionState in ('failed', 'closed', 'disconnected'):
                                     control.stop()
                                     stop.set()
-                            await pc.setRemoteDescription(RTCSessionDescription(sdp=d['sdp'], type='offer'))
+                            await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type='offer'))
                             pc.addTrack(track)
                             answer = await pc.createAnswer()
                             await asyncio.wait_for(pc.setLocalDescription(answer), timeout=25)
                             await ws.send_json({'type': 'answer', 'sdp': pc.localDescription.sdp})
-                        elif kind in ('ended', 'error'):
-                            notify('status', d.get('reason', d.get('message', '接続終了')))
-                            break
-                receiver = asyncio.create_task(incoming())
+                        else:
+                            raise RuntimeError('接続の手順が正しくありません [WS-PROTOCOL]')
+                async def watch_drag():
+                    while not stop.is_set():
+                        if control:
+                            control.check_drag()
+                        await asyncio.sleep(.25)
+                reader = asyncio.create_task(receive_messages(ws, messages))
+                processor = asyncio.create_task(incoming())
                 stopper = asyncio.create_task(stop.wait())
+                watchdog = asyncio.create_task(watch_drag())
+                tasks = (reader, processor, stopper, watchdog)
                 try:
-                    done, _ = await asyncio.wait((receiver, stopper), timeout=2100, return_when=asyncio.FIRST_COMPLETED)
-                    for task in done:
-                        task.result()
+                    done, _ = await asyncio.wait(tasks, timeout=2100, return_when=asyncio.FIRST_COMPLETED)
+                    if reader in done:
+                        terminal_reason = reader.result()
+                    if processor in done:
+                        processor.result()
+                    if watchdog in done:
+                        watchdog.result()
+                    if not done:
+                        terminal_reason = '接続期限が切れました。'
                 finally:
                     if control:
                         control.stop()
-                    receiver.cancel()
-                    stopper.cancel()
-                    await asyncio.gather(receiver, stopper, return_exceptions=True)
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
     except aiohttp.WSServerHandshakeError as exc:
         raise RuntimeError(f'WebSocket接続に失敗しました [WS-HTTP-{exc.status}] {exc.message}') from exc
     except asyncio.TimeoutError as exc:
@@ -270,11 +333,15 @@ async def run(url, *, approve=local_approval, notify=console_event):
     finally:
         if control:
             control.stop()
-        if pc:
-            await pc.close()
         if track:
             track.stop()
-        notify('stopped', '共有を停止しました。再接続には新しいコードが必要です。')
+        try:
+            if pc:
+                await asyncio.wait_for(pc.close(), timeout=5)
+        except Exception:
+            pass
+        finally:
+            notify('stopped', terminal_reason or '共有を停止しました。再接続には新しいコードが必要です。')
 
 def configure_platform():
     if platform.system() not in ('Windows', 'Darwin'):

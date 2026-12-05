@@ -1,9 +1,9 @@
 services:
   - type: web
-    name: pc-link
+    name: pc-link-remote
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements-server.txt
+    buildCommand: pip install -r requirements-server.txt && python -m unittest discover -s tests -v
     startCommand: python server.py
     healthCheckPath: /health
     envVars:

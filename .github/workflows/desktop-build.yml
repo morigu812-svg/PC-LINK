@@ -7,6 +7,11 @@ on:
     paths:
       - host.py
       - host_gui.py
+      - signaling.py
+      - tests_host/**
+      - tests/**
+      - server.py
+      - web/**
       - requirements-host.txt
       - .github/workflows/desktop-build.yml
 
@@ -14,7 +19,23 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install -r requirements-server.txt
+      - run: python -m unittest discover -s tests -v
+      - run: python -m py_compile server.py signaling.py host.py host_gui.py
+      - run: node --check web/app.js
   package:
+    needs: verify
     name: Package ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -37,8 +58,9 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-host.txt "pyinstaller>=6.12,<7"
-          python -m py_compile host.py host_gui.py
+          python -m py_compile host.py host_gui.py signaling.py
           python host_gui.py --self-test
+          python -m unittest discover -s tests_host -v
       - name: Build and verify Windows executable
         if: runner.os == 'Windows'
         shell: pwsh
