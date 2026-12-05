@@ -13,11 +13,14 @@ from aiohttp import web, WSMsgType
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger('pc_link')
-VERSION = '0.3.1'
+VERSION = '0.3.2'
 COOKIE = 'pc_link_session'
 COOKIE_TTL = 30 * 86400
 SESSION_TTL = 1800
 NEGOTIATION_TTL = 65
+POLL_WAIT = 10
+POLL_LEASE = 30
+MAX_POLL_PEERS = 8
 STUN = 'stun:stun.l.google.com:19302'
 
 class State:
@@ -29,6 +32,7 @@ class State:
         self.tasks = set()
         self.attempts = {'host': collections.deque(), 'viewer': collections.deque()}
         self.revoked = {}
+        self.pollers = {}
         self.closing = False
 
     def authenticate(self, role, value):
@@ -74,6 +78,33 @@ class Room:
         self.phase = 'registering'
         self.started = None
         self.ended = False
+
+class PollPeer:
+    """Authenticated HTTP signaling endpoint; no video or control traffic."""
+    def __init__(self, token):
+        self.id = secrets.token_urlsafe(32)
+        self.token = token
+        self.room = None
+        self.closed = False
+        self.changed = asyncio.Event()
+        self.messages = []
+        self.seq = 0
+        self.ack = 0
+        self.delivered = 0
+        self.reading = False
+        self.last_seen = time.monotonic()
+
+    async def send_json(self, data):
+        if self.closed or len(self.messages) >= 8:
+            raise ConnectionError('Polling peer unavailable')
+        self.seq += 1
+        self.messages.append({'seq': self.seq, 'message': data})
+        self.changed.set()
+
+    async def close(self):
+        self.closed = True
+        self.changed.set()
+
 
 def origin_ok(request, required=False):
     origin = request.headers.get('Origin')
@@ -169,6 +200,12 @@ async def lifecycle(app):
             for t,e in list(s.revoked.items()):
                 if e<=now:
                     s.revoked.pop(t,None)
+            for key, peer in list(s.pollers.items()):
+                if time.monotonic() - peer.last_seen >= POLL_LEASE or not s.valid(peer.token):
+                    if peer.room and not peer.room.ended:
+                        retire(s, peer.room, 'HTTPS接続の期限が切れました。', exclude=peer)
+                    await peer.close()
+                    s.pollers.pop(key, None)
             if s.room and (expired(s.room) or (s.room.token and not s.valid(s.room.token))):
                 retire(s,s.room,'接続期限が切れました。')
     task=asyncio.create_task(janitor())
@@ -294,6 +331,129 @@ async def websocket(request):
             await ws.close()
     return ws
 
+async def poll_request(request):
+    """All polling requests require the existing same-origin viewer session."""
+    s = request.app['state']
+    if not origin_ok(request, True):
+        raise web.HTTPForbidden()
+    if not s.configured or s.closing:
+        return s, None, None, error('NOT_CONFIGURED','接続サーバーを利用できません。',503)
+    token = request.cookies.get(COOKIE)
+    if not s.valid(token):
+        return s, None, None, error('AUTH_REQUIRED','本人認証が必要です。',401)
+    try:
+        data = await request.json()
+    except (ValueError, TypeError):
+        data = None
+    if not isinstance(data, dict):
+        return s, token, None, error('BAD_REQUEST','通信データが無効です。')
+    return s, token, data, None
+
+def find_poll_peer(s, token, data):
+    key = data.get('id')
+    if not isinstance(key, str) or len(key) > 64:
+        return None
+    peer = s.pollers.get(key)
+    if peer is None or peer.token != token:
+        return None
+    if time.monotonic() - peer.last_seen >= POLL_LEASE:
+        if peer.room and not peer.room.ended:
+            retire(s, peer.room, 'HTTPS接続の期限が切れました。', exclude=peer)
+        s.background(peer.close())
+        s.pollers.pop(key, None)
+        return None
+    return peer
+
+async def poll_join(request):
+    s, token, data, failure = await poll_request(request)
+    if failure is not None:
+        return failure
+    room = s.room
+    if room is None:
+        return error('HOST_OFFLINE','PCアプリの起動を待っています。',409)
+    if room.phase != 'waiting' or room.ended or room.host.closed:
+        return error('HOST_BUSY','PCは接続処理中です。',409)
+    if len(s.pollers) >= MAX_POLL_PEERS:
+        return error('POLL_BUSY','接続処理が混雑しています。再試行してください。',503)
+    peer = PollPeer(token)
+    peer.room = room
+    s.pollers[peer.id] = peer
+    room.viewer = peer
+    room.token = token
+    room.phase = 'approved'
+    room.started = time.monotonic()
+    if not await send(room.host,type='approved') or room.ended:
+        retire(s,room,'PCとの接続が終了しました。',exclude=peer)
+        await peer.close()
+        s.pollers.pop(peer.id,None)
+        return error('HOST_OFFLINE','PCとの接続が終了しました。',409)
+    await peer.send_json({'type':'approved'})
+    return web.json_response({'ok':True,'id':peer.id})
+
+async def poll_read(request):
+    s, token, data, failure = await poll_request(request)
+    if failure is not None:
+        return failure
+    peer = find_poll_peer(s,token,data)
+    if peer is None:
+        return error('SESSION_ENDED','HTTPS接続は終了しています。',410)
+    ack = data.get('ack')
+    if type(ack) is not int or not peer.ack <= ack <= peer.delivered:
+        return error('BAD_ACK','受信確認が無効です。')
+    if peer.reading:
+        return error('POLL_BUSY','受信処理中です。',409)
+    peer.reading = True
+    peer.last_seen = time.monotonic()
+    try:
+        peer.ack = ack
+        peer.messages = [m for m in peer.messages if m['seq'] > ack]
+        if not peer.messages and not peer.closed:
+            peer.changed.clear()
+            try:
+                await asyncio.wait_for(peer.changed.wait(),POLL_WAIT)
+            except asyncio.TimeoutError:
+                pass
+        if not s.valid(token):
+            return error('AUTH_REQUIRED','本人認証が必要です。',401)
+        if peer.messages:
+            peer.delivered = max(peer.delivered,peer.messages[-1]['seq'])
+        elif peer.closed:
+            s.pollers.pop(peer.id,None)
+            return error('SESSION_ENDED','HTTPS接続は終了しています。',410)
+        return web.json_response({'ok':True,'messages':list(peer.messages),'closed':peer.closed})
+    finally:
+        peer.reading = False
+
+async def poll_send(request):
+    s, token, data, failure = await poll_request(request)
+    if failure is not None:
+        return failure
+    peer = find_poll_peer(s,token,data)
+    room = peer.room if peer else None
+    if not peer or peer.closed or not room or room.ended or room is not s.room or expired(room):
+        return error('SESSION_ENDED','HTTPS接続は終了しています。',410)
+    sdp = data.get('sdp')
+    if data.get('type') != 'offer' or room.phase != 'approved' or not isinstance(sdp,str) or not 0 < len(sdp) <= 100000:
+        return error('BAD_SIGNAL','接続情報が無効です。')
+    peer.last_seen = time.monotonic()
+    room.phase = 'offered'
+    if not await send(room.host,type='offer',sdp=sdp) or room.ended:
+        retire(s,room,'PCとの通信が切断されました。')
+        return error('SESSION_ENDED','PCとの通信が切断されました。',410)
+    return web.json_response({'ok':True})
+
+async def poll_leave(request):
+    s, token, data, failure = await poll_request(request)
+    if failure is not None:
+        return failure
+    peer = find_poll_peer(s,token,data)
+    if peer:
+        if peer.room and not peer.room.ended:
+            retire(s,peer.room,'相手が切断しました。',exclude=peer)
+        await peer.close()
+        s.pollers.pop(peer.id,None)
+    return web.json_response({'ok':True})
+
 async def page(request):
     return web.FileResponse(ROOT/'web'/'index.html')
 async def javascript(request):
@@ -327,6 +487,10 @@ def make_app(password=None):
         app.router.add_get(path,handler)
     app.router.add_post('/auth/login',login)
     app.router.add_post('/auth/logout',logout)
+    app.router.add_post('/signal/poll/join',poll_join)
+    app.router.add_post('/signal/poll/read',poll_read)
+    app.router.add_post('/signal/poll/send',poll_send)
+    app.router.add_post('/signal/poll/leave',poll_leave)
     return app
 
 if __name__=='__main__':

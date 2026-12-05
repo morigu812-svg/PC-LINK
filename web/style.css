@@ -5,3 +5,5 @@
 .header-actions{display:flex;align-items:center;gap:8px}.header-actions button{font-size:12px;padding:6px 9px;min-height:36px}#loginButton{margin-top:12px;width:100%}
 
 button:disabled{opacity:.45;cursor:default}#refreshStatus{margin:0 6px 6px 0}
+
+.transport-panel select{width:100%;min-height:44px;padding:10px 12px;border-radius:9px;border:1px solid var(--line);background:#12151a;color:var(--text);font:inherit}.transport-panel .hint{margin-bottom:0}

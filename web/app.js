@@ -3,6 +3,10 @@ const $=id=>document.getElementById(id);
 const status=$('status'),video=$('video'),screen=$('screen');
 let ws=null,pc=null,dc=null,generation=0,mode='tap',pointer=null,mods=new Set(),lastMove=0,timeout=null,offerSent=false;
 let busy=false,videoReady=false,channelReady=false,ready=false;
+let activeTransport='websocket',pollId=null,pollAbort=null;
+const transportSelector=$('transport');
+try{if(localStorage.getItem('pc-link-transport')==='https')transportSelector.value='https';}catch{}
+const transportLabel=()=>activeTransport==='https'?'HTTPS':'WebSocket';
 let authenticated=false,configured=false,autoWanted=true,retryTimer=null,retryDelay=2,initializing=false,authGeneration=0,authBusy=false,stallTimer=null;
 function setInputEnabled(on){
   document.querySelectorAll('#workspace .toolbar button:not(#fullscreen),#workspace .keyboard button,#workspace .keyboard input').forEach(el=>{el.disabled=!on;});
@@ -32,9 +36,22 @@ async function api(path,options={},ms=90000){
     return data;
   }finally{clearTimeout(timer);}
 }
-function signal(d){
+function pollPost(path,data,options={},ms=20000){
+  return api('/signal/poll/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),...options},ms);
+}
+async function signal(d){
+  if(activeTransport==='https'){
+    if(!pollId)throw new Error('HTTPS接続が切断されました。');
+    await pollPost('send',{...d,id:pollId});
+    return;
+  }
   if(ws?.readyState!==WebSocket.OPEN)throw new Error('シグナリング通信が切断されました。');
   ws.send(JSON.stringify(d));
+}
+function leavePoll(id){
+  if(!id)return;
+  fetch('/signal/poll/leave',{method:'POST',credentials:'same-origin',cache:'no-store',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({id}),keepalive:true}).catch(()=>{});
 }
 function send(d){
   if(dc?.readyState!=='open'||(!videoReady&&d.type!=='release'&&d.type!=='up'))return false;
@@ -46,7 +63,7 @@ function current(g){return g===generation;}
 function markReady(g){
   if(!current(g)||!channelReady||!videoReady)return;
   clearTimeout(stallTimer);
-  $('sessionStatus').textContent='接続済み';
+  $('sessionStatus').textContent='接続済み · '+transportLabel();
   $('connectionDot').classList.add('online');
   setInputEnabled(true);
   if(!ready){
@@ -66,7 +83,9 @@ function finish(message='切断しました。',retry=false){
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);clearTimeout(stallTimer);retryTimer=null;
   release();offerSent=false;setInputEnabled(false);
   videoReady=false;channelReady=false;ready=false;
-  const oldWs=ws,oldPc=pc,oldDc=dc;ws=pc=dc=null;
+  const oldWs=ws,oldPc=pc,oldDc=dc,oldPoll=pollId;ws=pc=dc=null;pollId=null;
+  if(pollAbort)pollAbort.abort();pollAbort=null;
+  leavePoll(oldPoll);
   if(oldWs?.readyState===WebSocket.OPEN){try{oldWs.send(JSON.stringify({type:'leave'}));}catch{}}
   try{oldWs?.close();}catch{}try{oldDc?.close();}catch{}try{oldPc?.close();}catch{}
   video.srcObject=null;screen.classList.remove('expanded');
@@ -102,47 +121,94 @@ async function startRtc(g){
   };
   conn.onconnectionstatechange=()=>{if(current(g)&&['failed','disconnected','closed'].includes(conn.connectionState))finish('端末間の通信が切断されました。',true);};
   await conn.setLocalDescription(await conn.createOffer());await ensureGathered(conn);
-  if(!current(g))return;offerSent=true;signal({type:'offer',sdp:conn.localDescription.sdp});
+  if(!current(g))return;offerSent=true;await signal({type:'offer',sdp:conn.localDescription.sdp});
+}
+function handleSignalError(e,g){
+  if(!current(g))return;
+  if(e.status===401||e.code==='AUTH_REQUIRED'){authenticated=false;finish('本人認証が必要です。');}
+  else if(e.code==='NOT_CONFIGURED'){configured=false;authenticated=false;finish(e.message);}
+  else if(e.status===403){autoWanted=false;finish('接続が許可されていません [HTTP 403]。');}
+  else finish(e.code==='HOST_OFFLINE'?'PCアプリの起動を待っています…':(e.message||'接続に失敗しました。'),true);
+}
+async function handleSignal(d,g){
+  if(!current(g))return;
+  if(d.type==='approved'&&!pc&&$('workspace').hidden){
+    $('pair').hidden=true;$('workspace').hidden=false;
+    $('sessionStatus').textContent='PCの画面に接続しています… · '+transportLabel();
+    clearTimeout(timeout);timeout=setTimeout(()=>{if(current(g))finish('映像・操作通信の接続に失敗しました [WebRTC]。',true);},60000);
+    await startRtc(g);
+  }else if(d.type==='answer'&&offerSent&&pc){
+    await pc.setRemoteDescription({type:'answer',sdp:d.sdp});
+  }else if(d.type==='error'){
+    handleSignalError(d,g);
+  }else if(d.type==='ended'){
+    finish(d.reason||'接続終了。再接続します。',true);
+  }
+}
+async function startPoll(g){
+  let id=null;
+  try{
+    const joined=await pollPost('join',{}, {},25000);
+    id=joined.id;
+    if(typeof id!=='string'||!id)throw new Error('HTTPS接続IDが無効です。');
+    if(!current(g)){leavePoll(id);return;}
+    pollId=id;
+    let ack=0;
+    while(current(g)&&pollId===id){
+      const c=new AbortController();
+      pollAbort=c;
+      const timer=setTimeout(()=>c.abort(),20000);
+      let data;
+      try{
+        const r=await fetch('/signal/poll/read',{method:'POST',credentials:'same-origin',cache:'no-store',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({id,ack}),signal:c.signal});
+        data=await r.json();
+        if(!r.ok)throw Object.assign(new Error(data.message||('HTTP '+r.status)),{code:data.code,status:r.status});
+      }finally{clearTimeout(timer);if(pollAbort===c)pollAbort=null;}
+      if(!current(g))return;
+      if(!Array.isArray(data.messages))throw new Error('HTTPS受信データが無効です。');
+      for(const item of data.messages){
+        if(!current(g))return;
+        if(!Number.isInteger(item.seq)||item.seq!==ack+1)throw new Error('HTTPS受信順序が無効です。');
+        // The connection setup can await ICE; continue the receive lease meanwhile.
+        ack=item.seq;
+        if(item.message?.type==='approved'){
+          handleSignal(item.message,g).catch(e=>handleSignalError(e,g));
+        }else{
+          await handleSignal(item.message,g);
+        }
+      }
+      if(data.closed&&current(g)){finish('HTTPS接続が終了しました。',true);return;}
+    }
+  }catch(e){if(current(g))handleSignalError(e,g);else if(id)leavePoll(id);}
 }
 function connect(){
   if(busy||!authenticated||!autoWanted||document.hidden)return;
   if(!window.RTCPeerConnection||!window.isSecureContext){say('HTTPS対応ブラウザで開いてください。');return;}
   clearTimeout(retryTimer);retryTimer=null;
-  const g=++generation;setBusy(true);say('PCに自動接続しています…');
+  const g=++generation;
+  activeTransport=transportSelector.value==='https'?'https':'websocket';
+  setBusy(true);say('PCに接続しています… · '+transportLabel());
+  if(activeTransport==='https'){
+    timeout=setTimeout(()=>{if(current(g))finish('HTTPS接続の応答がありません。',true);},35000);
+    startPoll(g);return;
+  }
   let opened=false;
   try{ws=new WebSocket(wsUrl());}catch(e){finish('WebSocketを開始できません。',true);return;}
-  ws.onopen=()=>{if(!current(g))return;opened=true;clearTimeout(timeout);timeout=setTimeout(()=>{if(current(g))finish('PCからの応答を待っています…',true);},30000);try{signal({type:'join'});}catch{finish('接続が切断されました。',true);}};
-  ws.onerror=()=>{if(current(g))finish(opened?'通信が切断されました。':'WebSocket接続を再試行しています…',true);};
+  ws.onopen=()=>{if(!current(g))return;opened=true;clearTimeout(timeout);timeout=setTimeout(()=>{if(current(g))finish('PCからの応答を待っています…',true);},30000);signal({type:'join'}).catch(e=>handleSignalError(e,g));};
+  ws.onerror=()=>{if(current(g))finish(opened?'通信が切断されました。':'WebSocket接続に失敗しました。',true);};
   ws.onclose=()=>{if(current(g))finish('接続が終了しました。再接続します。',true);};
-  ws.onmessage=async e=>{
-    if(!current(g))return;
-    try{
-      const d=JSON.parse(e.data);
-      if(d.type==='approved'&&!pc&&$('workspace').hidden){
-        $('pair').hidden=true;$('workspace').hidden=false;
-        $('sessionStatus').textContent='PCの画面に接続しています…';
-        clearTimeout(timeout);timeout=setTimeout(()=>{if(current(g))finish('映像・操作通信の接続に失敗しました。',true);},60000);
-        await startRtc(g);
-      }else if(d.type==='answer'&&offerSent&&pc){
-        await pc.setRemoteDescription({type:'answer',sdp:d.sdp});
-      }else if(d.type==='error'){
-        if(d.code==='AUTH_REQUIRED'){
-          authenticated=false;finish('本人認証が必要です。');
-        }else if(d.code==='NOT_CONFIGURED'){
-          configured=false;authenticated=false;finish(d.message);
-        }else{
-          finish(d.code==='HOST_OFFLINE'?'PCアプリの起動を待っています…':(d.message||'接続待機中…'),true);
-        }
-      }else if(d.type==='ended'){
-        finish(d.reason||'接続終了。再接続します。',true);
-      }
-    }catch(e){if(current(g)){
-      if(e.status===401){authenticated=false;finish('認証の有効期限が切れました。再度認証してください。');}
-      else finish(e.message||'接続に失敗しました。',true);
-    }}
-  };
+  ws.onmessage=e=>{if(!current(g))return;try{handleSignal(JSON.parse(e.data),g).catch(err=>handleSignalError(err,g));}catch(err){handleSignalError(err,g);}};
   timeout=setTimeout(()=>{if(current(g))finish('WebSocketの応答がありません。再試行します。',true);},35000);
 }
+transportSelector.addEventListener('change',()=>{
+  try{localStorage.setItem('pc-link-transport',transportSelector.value);}catch{}
+  if(!authenticated)return;
+  const shouldConnect=autoWanted;
+  finish('通信方式を変更しました。');
+  retryDelay=2;
+  if(shouldConnect)connect();
+});
 async function initialize(){
   if(initializing||authBusy)return;
   initializing=true;const g=++authGeneration;

@@ -9,11 +9,12 @@
 <script src="/assets/app.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.3.1</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.3.2</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
 <main>
 <section id="pair" class="pair">
 <div class="intro"><div class="eyebrow">PERSONAL REMOTE ACCESS</div><h1>あなたのPCを、<br>手元から。</h1><p>本人認証後、PCアプリが待機中なら自動的に接続します。接続コードは不要です。</p><p><a href="https://github.com/morigu812-svg/PC-LINK/releases" target="_blank" rel="noopener noreferrer">PC専用アプリ</a> · <a href="https://github.com/morigu812-svg/PC-LINK#初回設定" target="_blank" rel="noopener noreferrer">初回設定</a></p></div>
 <form id="loginForm" class="panel" hidden><label for="password">本人用パスワード</label><input id="password" type="password" autocomplete="current-password" required maxlength="128"><button id="loginButton" type="submit" class="primary">本人認証</button><p class="hint">このブラウザの認証状態を30日間保存します。</p></form>
+<div class="panel transport-panel"><label for="transport">接続管理方式</label><select id="transport"><option value="websocket">WebSocket（標準）</option><option value="https">HTTPS（ポーリング）</option></select><p class="hint">使用が許可された通信方式を選んでください。映像と操作はどちらもWebRTCを利用します。</p></div>
 <p id="status" class="status" role="status" aria-live="polite">接続状態を確認しています…</p>
 <p id="setupHelp" class="hint" hidden>初回設定がまだの場合は、<a href="https://github.com/morigu812-svg/PC-LINK#初回設定" target="_blank" rel="noopener noreferrer">設定方法</a>を確認してください。認証設定がない状態では接続できません。</p>
 <button id="refreshStatus" type="button">接続確認</button>

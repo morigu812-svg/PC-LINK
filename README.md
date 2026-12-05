@@ -1,6 +1,6 @@
 # PC-LINK
 
-自分の Windows / Mac を iPad の Safari などから操作する個人用リモートデスクトップ（Preview 0.3.1）。
+自分の Windows / Mac を iPad の Safari などから操作する個人用リモートデスクトップ（Preview 0.3.2）。
 
 公開URL: https://pc-link-remote.onrender.com
 
@@ -32,3 +32,6 @@ Windows / macOSテスト: python -m unittest discover -s tests_host -v
 
 ## 0.3.1
 古いアプリへの更新案内、初回設定と認証Cookieの確認、接続状態の再確認、映像停止中の入力停止、Windows/Macホストのタイムアウトとエラー処理、再接続の競合を修正。専用アプリの実機検証は別途必要です。
+
+## 0.3.2 — 接続管理方式の選択
+Web画面でWebSocket（既定）またはHTTPSポーリングを選べます。選択はブラウザに保存します。PC側は従来のWebSocketホストのままです。本人認証、同時接続数制限、切断時の共有停止は共通で、HTTPS側には30秒の受信期限があります。これは接続管理のみの代替方式で、映像と操作は引き続きWebRTCです。ネットワークの利用規則に従い、許可された環境で使用してください。WebRTCが使えない環境での接続を保証するものではありません。
