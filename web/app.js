@@ -571,17 +571,10 @@ function watchInput(g){
 for(const event of ['playing','timeupdate','loadeddata','canplay'])video.addEventListener(event,()=>observePlayback(generation));
 $('playVideo').addEventListener('click',()=>{const g=generation;video.play().catch(()=>{if(current(g))$('sessionStatus').textContent='映像を再生できません [RTC-PLAY]。';});});
 function videoGeometry(){
-  const r=video.getBoundingClientRect();
-  if(!video.videoWidth||!video.videoHeight||!r.width||!r.height)return null;
-  const scale=Math.min(r.width/video.videoWidth,r.height/video.videoHeight);
-  const w=video.videoWidth*scale,h=video.videoHeight*scale;
-  return {left:r.left+(r.width-w)/2,top:r.top+(r.height-h)/2,w,h};
+  return TouchpadGesture.fitVideoRect(video.getBoundingClientRect(),video.videoWidth,video.videoHeight);
 }
 function pos(e,clamp=false){
-  const r=videoGeometry();if(!r)return null;
-  const x=(e.clientX-r.left)/r.w,y=(e.clientY-r.top)/r.h;
-  if(!clamp&&(x<0||x>1||y<0||y>1))return null;
-  return {x:clamp01(x),y:clamp01(y)};
+  return TouchpadGesture.videoPoint(videoGeometry(),e.clientX,e.clientY,clamp);
 }
 function drawCursor(){
   const el=$('remoteCursor'),r=videoGeometry();
@@ -666,8 +659,44 @@ function updateSensitivity(){
   try{localStorage.setItem('pc-link-pad-sensitivity',sensitivity.value);}catch{}
 }
 sensitivity.addEventListener('input',updateSensitivity);updateSensitivity();
+const sizeSlider=$('displaySize');
+let manualSize=false,screenSize=100;
+try{
+  const pref=localStorage.getItem('pc-link-display-size');
+  if(pref!==null&&pref!=='auto'&&pref.trim()!==''&&Number.isFinite(Number(pref))){
+    screenSize=TouchpadGesture.displaySize(pref);manualSize=true;
+  }
+}catch{}
+function syncDisplayRatio(){
+  if(video.videoWidth>0&&video.videoHeight>0){
+    remoteSurface.style.setProperty('--display-ratio',video.videoWidth+' / '+video.videoHeight);
+  }
+  drawCursor();
+}
+function applyDisplaySize(value,manual,save=true){
+  const next=TouchpadGesture.displaySize(value);
+  if(next!==screenSize||Boolean(manual)!==manualSize)release();
+  screenSize=next;manualSize=Boolean(manual);
+  sizeSlider.value=String(screenSize);
+  sizeSlider.setAttribute('aria-valuetext',screenSize+'パーセント');
+  remoteSurface.classList.toggle('manual-display',manualSize);
+  remoteSurface.style.setProperty('--display-size',screenSize+'%');
+  $('displaySizeValue').textContent=manualSize?screenSize+'%':'自動';
+  $('sizeAuto').setAttribute('aria-pressed',String(!manualSize));
+  $('sizeSmaller').disabled=manualSize&&screenSize<=35;
+  $('sizeLarger').disabled=manualSize&&screenSize>=100;
+  if(save){try{localStorage.setItem('pc-link-display-size',manualSize?String(screenSize):'auto');}catch{}}
+  syncDisplayRatio();
+}
+sizeSlider.addEventListener('input',()=>applyDisplaySize(sizeSlider.value,true));
+sizeSlider.addEventListener('change',()=>applyDisplaySize(sizeSlider.value,true));
+$('sizeSmaller').addEventListener('click',()=>applyDisplaySize((manualSize?screenSize:100)-5,true));
+$('sizeLarger').addEventListener('click',()=>applyDisplaySize(manualSize?screenSize+5:100,true));
+$('sizeAuto').addEventListener('click',()=>applyDisplaySize(100,false));
 if(typeof ResizeObserver!=='undefined')new ResizeObserver(drawCursor).observe(screen);
-window.addEventListener('resize',drawCursor);video.addEventListener('resize',drawCursor);
+window.addEventListener('resize',drawCursor);
+video.addEventListener('resize',syncDisplayRatio);
+video.addEventListener('loadedmetadata',syncDisplayRatio);
 document.addEventListener('fullscreenchange',()=>{release();drawCursor();});
 function capturePointer(surface,id){
   if(typeof id==='number'){try{surface.setPointerCapture(id);}catch{}}
@@ -848,4 +877,4 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pagehide',()=>finish());
 window.addEventListener('pageshow',e=>{if(e.persisted)initialize();});
 
-setMode(preferredMode);setPadVisible(padVisible,false);setInputEnabled(false);initialize();
+setMode(preferredMode);setPadVisible(padVisible,false);applyDisplaySize(screenSize,manualSize,false);setInputEnabled(false);initialize();

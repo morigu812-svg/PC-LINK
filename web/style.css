@@ -44,3 +44,24 @@ button:disabled{opacity:.45;cursor:default}#refreshStatus{margin:0 6px 6px 0}
 .remote-surface:fullscreen .pad-heading small,.remote-surface.expanded .pad-heading small{display:none}
 @media(max-width:650px){.remote-surface.has-pad .screen{height:clamp(180px,40vh,430px)}.dedicated-pad{padding:9px}.pad-area{height:125px}.pad-area small{font-size:10px}}
 @media(max-height:520px) and (orientation:landscape){.remote-surface:fullscreen.has-pad,.remote-surface.expanded.has-pad{flex-direction:row;align-items:stretch}.remote-surface:fullscreen .dedicated-pad,.remote-surface.expanded .dedicated-pad{align-self:center;width:36%;min-width:180px;max-width:310px}.remote-surface:fullscreen .pad-area,.remote-surface.expanded .pad-area{height:110px}}
+
+/* Display size is local to the viewer and independent of stream resolution. */
+.display-column{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0;width:100%}
+.display-size-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:7px 10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;flex:none}
+.display-size-bar label{font-size:12px;white-space:nowrap;margin:0 4px 0 0}
+.display-size-bar button{min-height:40px;min-width:40px;font-size:13px;padding:5px 9px}
+.display-size-bar input[type=range]{flex:1 1 85px;width:0;min-width:65px;max-width:280px;min-height:40px;padding:0;border:0;background:transparent;accent-color:var(--blue);cursor:pointer}
+.display-size-bar output{font-size:12px;min-width:40px;font-variant-numeric:tabular-nums;text-align:center;color:var(--muted)}
+.display-size-bar button[aria-pressed=true]{background:#263b5b;border-color:#608bce;color:#bbd5ff}
+.display-size-bar .exitFull,.display-size-bar .pad-full-toggle{position:static}
+.screen-stage{display:flex;justify-content:center;align-items:center;min-width:0;width:100%}
+.screen-stage .screen{flex:none;max-width:100%}
+.remote-surface.manual-display .screen-stage .screen{width:var(--display-size,100%);height:auto;aspect-ratio:var(--display-ratio,16 / 9)}
+.remote-surface.manual-display .screen-stage .screen video{position:absolute;inset:0}
+.remote-surface:fullscreen .display-column,.remote-surface.expanded .display-column{flex:1 1 0;min-width:0;min-height:0}
+.remote-surface:fullscreen .screen-stage,.remote-surface.expanded .screen-stage{flex:1 1 0;min-height:110px;overflow:hidden}
+.remote-surface:fullscreen .screen-stage .screen,.remote-surface.expanded .screen-stage .screen{flex:none;width:100%;height:100%;min-height:0;aspect-ratio:auto}
+.remote-surface:fullscreen.manual-display .screen-stage .screen,.remote-surface.expanded.manual-display .screen-stage .screen{width:var(--display-size,100%);height:var(--display-size,100%);aspect-ratio:auto}
+.remote-surface:fullscreen .display-size-bar,.remote-surface.expanded .display-size-bar{padding:5px 8px}
+.remote-surface:fullscreen .display-size-bar .exitFull,.remote-surface.expanded .display-size-bar .exitFull,.remote-surface:fullscreen .display-size-bar .pad-full-toggle,.remote-surface.expanded .display-size-bar .pad-full-toggle{display:block}
+@media(max-width:420px){.display-size-bar label{flex-basis:100%}.display-size-bar input[type=range]{max-width:none}}

@@ -10,7 +10,7 @@
 <script src="/assets/app.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.5.2</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.5.3</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
 <main>
 <section id="pair" class="pair">
 <div class="intro"><div class="eyebrow">PERSONAL REMOTE ACCESS</div><h1>あなたのPCを、<br>手元から。</h1><p>本人認証後、PCアプリが待機中なら自動的に接続します。接続コードは不要です。</p><p><a href="https://github.com/morigu812-svg/PC-LINK/releases" target="_blank" rel="noopener noreferrer">PC専用アプリ</a> · <a href="https://github.com/morigu812-svg/PC-LINK#初回設定" target="_blank" rel="noopener noreferrer">初回設定</a></p></div>
@@ -26,7 +26,21 @@
 <div class="quality-row"><label for="quality">画質</label><select id="quality"><option value="auto">自動（推奨）</option><option value="smooth">速度優先 · 720p / 30fps</option><option value="balanced">高画質 · 1080p / 30fps</option><option value="detail">文字重視 · 1080p / 20fps</option></select><small id="qualityNote">映像の解像度と速度を選択できます。</small></div>
 <div class="audio-row"><button id="audioToggle" type="button" aria-pressed="false" disabled>音声をオン</button><input id="audioVolume" aria-label="音量" type="range" min="0" max="100" value="100" hidden><small id="audioStatus" role="status">WindowsのPC音声に対応</small><audio id="remoteAudio" playsinline muted hidden></audio></div>
 <div id="remoteSurface" class="remote-surface">
-<div id="screen" class="screen" tabindex="0" aria-label="リモート画面。操作モードを選択してタップします。"><video id="video" autoplay playsinline muted></video><div id="screenPlaceholder" class="placeholder">PCの画面を待っています…</div><button id="playVideo" type="button" class="playVideo" hidden>映像を再生</button><button id="exitFull" class="exitFull" type="button">画面を戻す</button><button id="togglePadFull" class="pad-full-toggle" type="button" aria-controls="dedicatedPad" aria-expanded="true">パッドを隠す</button><div id="remoteCursor" class="remote-cursor" aria-hidden="true" hidden><svg width="22" height="28" viewBox="0 0 22 28"><path d="M2 1 L2 23 L8 17 L13 26 L17 24 L12 15 L21 15 Z" fill="#fff" stroke="#12151a" stroke-width="1.5" stroke-linejoin="round"/></svg></div><div id="padHint" class="pad-hint" hidden>タッチパッド · 1本指で移動、2本指でスクロール</div></div>
+<div class="display-column">
+  <div class="display-size-bar" role="group" aria-label="PC画面の表示サイズ">
+    <label for="displaySize">画面サイズ</label>
+    <button id="sizeSmaller" type="button" aria-label="画面を縮小">−</button>
+    <input id="displaySize" type="range" min="35" max="100" step="5" value="100" aria-label="PC画面の表示サイズ">
+    <button id="sizeLarger" type="button" aria-label="画面を拡大">＋</button>
+    <output id="displaySizeValue" for="displaySize">自動</output>
+    <button id="sizeAuto" type="button" aria-pressed="true">自動</button>
+    <button id="togglePadFull" class="pad-full-toggle" type="button" aria-controls="dedicatedPad" aria-expanded="true">パッドを隠す</button>
+    <button id="exitFull" class="exitFull" type="button">全画面を終了</button>
+  </div>
+<div class="screen-stage">
+<div id="screen" class="screen" tabindex="0" aria-label="リモート画面。操作モードを選択してタップします。"><video id="video" autoplay playsinline muted></video><div id="screenPlaceholder" class="placeholder">PCの画面を待っています…</div><button id="playVideo" type="button" class="playVideo" hidden>映像を再生</button><div id="remoteCursor" class="remote-cursor" aria-hidden="true" hidden><svg width="22" height="28" viewBox="0 0 22 28"><path d="M2 1 L2 23 L8 17 L13 26 L17 24 L12 15 L21 15 Z" fill="#fff" stroke="#12151a" stroke-width="1.5" stroke-linejoin="round"/></svg></div><div id="padHint" class="pad-hint" hidden>タッチパッド · 1本指で移動、2本指でスクロール</div></div>
+</div>
+</div>
 <section id="dedicatedPad" class="dedicated-pad" aria-label="独立タッチパッド">
   <div class="pad-heading"><div><strong>タッチパッド</strong><small>画面とは別にマウスを操作</small></div><button id="hidePad" type="button" aria-label="タッチパッドを隠す">隠す</button></div>
   <div id="padArea" class="pad-area" tabindex="0" role="group" aria-label="指でなぞってカーソルを移動。タップでクリック。" aria-disabled="true">

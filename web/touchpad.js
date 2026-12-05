@@ -123,6 +123,27 @@
         probeDue:canProbe&&!this.probe&&now-this.lastProbe>=2000&&bufferedAmount<=4096};
     }
   }
+  // Geometry is shared by cursor rendering and absolute touch hit-testing.
+  function fitVideoRect(rect,videoWidth,videoHeight){
+    if(!rect||![rect.left,rect.top,rect.width,rect.height,videoWidth,videoHeight].every(Number.isFinite)
+      ||rect.width<=0||rect.height<=0||videoWidth<=0||videoHeight<=0)return null;
+    const scale=Math.min(rect.width/videoWidth,rect.height/videoHeight);
+    const w=videoWidth*scale,h=videoHeight*scale;
+    return {left:rect.left+(rect.width-w)/2,top:rect.top+(rect.height-h)/2,w,h};
+  }
+  function videoPoint(rect,x,y,clamp=false){
+    if(!rect||!Number.isFinite(x)||!Number.isFinite(y))return null;
+    const u=(x-rect.left)/rect.w,v=(y-rect.top)/rect.h;
+    if(!clamp&&(u<0||u>1||v<0||v>1))return null;
+    return {x:Math.max(0,Math.min(1,u)),y:Math.max(0,Math.min(1,v))};
+  }
+  function displaySize(value){
+    const n=Number(value);
+    return Number.isFinite(n)?Math.max(35,Math.min(100,Math.round(n/5)*5)):100;
+  }
+  TouchpadGesture.fitVideoRect=fitVideoRect;
+  TouchpadGesture.videoPoint=videoPoint;
+  TouchpadGesture.displaySize=displaySize;
   TouchpadGesture.TouchContacts=TouchContacts;
   TouchpadGesture.InputHealth=InputHealth;
   if(typeof module!=='undefined'&&module.exports)module.exports=TouchpadGesture;

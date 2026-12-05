@@ -142,3 +142,31 @@ test('reset prevents stale session heartbeats from affecting the next connection
   assert.equal(h.reply(9),false);h.frame(10000);
   assert.equal(h.inspect(10000,healthy).restart,undefined);
 });
+
+test('display size is bounded and snapped to slider steps',()=>{
+  const size=TouchpadGesture.displaySize;
+  assert.equal(size('65'),65);assert.equal(size(67),65);
+  assert.equal(size(-10),35);assert.equal(size(150),100);
+  assert.equal(size('invalid'),100);
+});
+test('same remote coordinates after resizing a 16:9 display',()=>{
+  const {fitVideoRect,videoPoint}=TouchpadGesture;
+  const large=fitVideoRect({left:0,top:0,width:800,height:450},1920,1080);
+  const small=fitVideoRect({left:200,top:40,width:400,height:225},1920,1080);
+  assert.deepEqual(videoPoint(large,200,337.5),{x:.25,y:.75});
+  assert.deepEqual(videoPoint(small,300,208.75),{x:.25,y:.75});
+});
+test('letterbox margins do not send clicks when fullscreen is scaled',()=>{
+  const {fitVideoRect,videoPoint}=TouchpadGesture;
+  const r=fitVideoRect({left:100,top:20,width:600,height:600},1920,1080);
+  assert.equal(r.w,600);assert.equal(r.h,337.5);
+  assert.equal(videoPoint(r,400,30),null);
+  assert.deepEqual(videoPoint(r,400,30,true),{x:.5,y:0});
+  assert.deepEqual(videoPoint(r,400,320),{x:.5,y:.5});
+});
+test('portrait frames fit without stretching',()=>{
+  const r=TouchpadGesture.fitVideoRect({left:10,top:20,width:500,height:500},1080,1920);
+  assert.equal(r.h,500);assert.equal(r.w,281.25);
+  assert.deepEqual(TouchpadGesture.videoPoint(r,260,270),{x:.5,y:.5});
+  assert.equal(TouchpadGesture.fitVideoRect({left:0,top:0,width:0,height:100},1920,1080),null);
+});
