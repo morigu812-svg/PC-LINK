@@ -54,6 +54,9 @@ let ws=null,pc=null,dc=null,motionDc=null,generation=0,mode='tap',pointer=null,m
 let busy=false,videoReady=false,channelReady=false,ready=false;
 let preferredMode='tap',cursor={x:.5,y:.5},cursorEpoch=0,cursorSupported=false,cursorQuery=null,cursorRequest=0,padTimer=null;
 let frameWatch=null,frameWatchVideo=null,frameGrace=null,lastFrameTime=-1;
+const remoteSurface=$('remoteSurface'),padArea=$('padArea');
+let padVisible=true,padSurface=null,padRightPointer=null;
+try{padVisible=localStorage.getItem('pc-link-dedicated-pad')!=='hidden';}catch{}
 const nativeTouch='ontouchstart' in window;
 const touchContacts=new TouchpadGesture.TouchContacts(()=>release());
 try{if(localStorage.getItem('pc-link-pointer-mode')==='trackpad')preferredMode='trackpad';}catch{}
@@ -147,7 +150,9 @@ try{if(localStorage.getItem('pc-link-transport')==='https')transportSelector.val
 const transportLabel=()=>activeTransport==='https'?'HTTPS':'WebSocket';
 let authenticated=false,configured=false,autoWanted=true,retryTimer=null,retryDelay=2,initializing=false,authGeneration=0,authBusy=false,stallTimer=null;
 function setInputEnabled(on){
-  document.querySelectorAll('#workspace .toolbar button:not(#fullscreen),#workspace .keyboard button,#workspace .keyboard input').forEach(el=>{el.disabled=!on;});
+  document.querySelectorAll('#workspace .toolbar button:not(#fullscreen):not(#togglePad),#workspace .keyboard button,#workspace .keyboard input').forEach(el=>{el.disabled=!on;});
+  $('padLeft').disabled=!on;$('padRight').disabled=!on;
+  padArea.setAttribute('aria-disabled',String(!on));
 }
 const say=s=>{status.textContent=s;};
 const wsUrl=()=> (location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/ws';
@@ -215,12 +220,18 @@ function queueMotion(p,fast){
 }
 function release(){
   clearMotion();clearTimeout(padTimer);padTimer=null;
-  touchContacts.clear();pad.cancel();
+  touchContacts.clear();
+  const oldPad=padSurface,oldPadIds=[...pad.points.keys()];
+  const oldRight=padRightPointer;
+  padSurface=null;padRightPointer=null;pad.cancel();
   const oldPointer=pointer;pointer=null;
   if(oldPointer?.drag)send({type:'release'});
-  if(oldPointer&&typeof oldPointer.id==='number'&&screen.hasPointerCapture?.(oldPointer.id)){
-    try{screen.releasePointerCapture(oldPointer.id);}catch{}
+  for(const [surface,id] of [...oldPadIds.map(id=>[oldPad,id]),[padArea,oldRight?.id],[screen,oldPointer?.id]]){
+    if(surface&&typeof id==='number'&&surface.hasPointerCapture?.(id)){
+      try{surface.releasePointerCapture(id);}catch{}
+    }
   }
+  padArea.classList.remove('active');
 }
 function current(g){return g===generation;}
 function markReady(g){
@@ -230,7 +241,7 @@ function markReady(g){
   $('connectionDot').classList.add('online');
   setInputEnabled(true);drawCursor();
   if(!ready){
-    if(mode==='trackpad')requestCursor();
+    if(mode==='trackpad'||padVisible)requestCursor();
     ready=true;retryDelay=2;clearTimeout(timeout);
     timeout=setTimeout(()=>{if(current(g))finish('接続時間の上限に達しました。再接続します。',true);},30*60*1000);
   }
@@ -258,7 +269,7 @@ function finish(message='切断しました。',retry=false){
   leavePoll(oldPoll);
   if(oldWs?.readyState===WebSocket.OPEN){try{oldWs.send(JSON.stringify({type:'leave'}));}catch{}}
   try{oldWs?.close();}catch{}try{oldMotion?.close();}catch{}try{oldDc?.close();}catch{}try{oldPc?.close();}catch{}
-  video.srcObject=null;screen.classList.remove('expanded');
+  video.srcObject=null;remoteSurface.classList.remove('expanded');
   if(document.fullscreenElement)Promise.resolve(document.exitFullscreen?.()).catch(()=>{});
   $('workspace').hidden=true;$('pair').hidden=false;
   $('screenPlaceholder').hidden=false;$('playVideo').hidden=true;$('connectionDot').classList.remove('online');
@@ -300,7 +311,7 @@ async function startRtc(g){
         audioCap=data.audio===true;renderAudio();
         cursorSupported=data.cursorSync===true;
         if(cursorEpoch===0&&validPoint(data.cursor))updateCursor(data.cursor,false);
-        if(mode==='trackpad')requestCursor();
+        if(mode==='trackpad'||padVisible)requestCursor();
         $('qualityNote').textContent=qualitySupported?'選択した画質は接続中に変更できます。':'PCアプリを更新すると画質を変更できます。';
         setQuality();
       }else if(data.type==='audio-state'){
@@ -537,7 +548,7 @@ function pos(e,clamp=false){
 }
 function drawCursor(){
   const el=$('remoteCursor'),r=videoGeometry();
-  el.hidden=mode!=='trackpad'||!videoReady||!r;
+  el.hidden=(!padVisible&&mode!=='trackpad')||!videoReady||!r;
   if(el.hidden)return;
   const parent=screen.getBoundingClientRect();
   el.style.left=(r.left-parent.left-screen.clientLeft+cursor.x*r.w)+'px';
@@ -565,11 +576,31 @@ const pad=new TouchpadGesture({
 function setMode(m){
   release();mode=m;
   document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
-  $('trackpadSettings').hidden=mode!=='trackpad';
+  $('trackpadSettings').hidden=mode!=='trackpad'&&!padVisible;
   $('padHint').hidden=mode!=='trackpad';
   screen.classList.toggle('trackpad-mode',mode==='trackpad');
   drawCursor();
-  if(mode==='trackpad')requestCursor();
+  if(mode==='trackpad'||padVisible)requestCursor();
+}
+function setPadVisible(value,save=true){
+  release();padVisible=Boolean(value);
+  $('dedicatedPad').hidden=!padVisible;
+  remoteSurface.classList.toggle('has-pad',padVisible);
+  for(const id of ['togglePad','togglePadFull']){
+    const b=$(id);b.textContent=padVisible?'パッドを隠す':'パッドを表示';
+    b.setAttribute('aria-expanded',String(padVisible));
+  }
+  $('trackpadSettings').hidden=!padVisible&&mode!=='trackpad';
+  if(save){try{localStorage.setItem('pc-link-dedicated-pad',padVisible?'shown':'hidden');}catch{}}
+  drawCursor();if(padVisible)requestCursor();
+}
+for(const id of ['togglePad','togglePadFull'])$(id).addEventListener('click',()=>setPadVisible(!padVisible));
+$('hidePad').addEventListener('click',()=>setPadVisible(false));
+for(const [id,button] of [['padLeft','left'],['padRight','right']]){
+  $(id).addEventListener('click',()=>{
+    if(!videoReady||dc?.readyState!=='open')return;
+    release();padClick(button);
+  });
 }
 document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>{
   const m=b.dataset.mode;
@@ -591,39 +622,55 @@ sensitivity.addEventListener('input',updateSensitivity);updateSensitivity();
 if(typeof ResizeObserver!=='undefined')new ResizeObserver(drawCursor).observe(screen);
 window.addEventListener('resize',drawCursor);video.addEventListener('resize',drawCursor);
 document.addEventListener('fullscreenchange',()=>{release();drawCursor();});
-function pointerDown(e){
-  if(e.target.closest?.('button')||!videoReady||dc?.readyState!=='open')return;
-  if(e.pointerType==='mouse'&&e.button!==0&&e.button!==2)return;
-  if(mode==='trackpad'&&e.pointerType!=='mouse'){
-    if(pointer)return;
-    e.preventDefault();
-    if(typeof e.pointerId==='number'){try{screen.setPointerCapture(e.pointerId);}catch{}}
+function capturePointer(surface,id){
+  if(typeof id==='number'){try{surface.setPointerCapture(id);}catch{}}
+}
+function pointerDown(e,surface=screen){
+  if(e.target.closest?.('button')||!videoReady||dc?.readyState!=='open')return false;
+  if(surface===padArea&&!padVisible)return false;
+  if(e.pointerType==='mouse'&&e.button!==0&&e.button!==2)return false;
+  const relative=surface===padArea||(mode==='trackpad'&&e.pointerType!=='mouse');
+  if(relative){
+    if(pointer||padRightPointer||(padSurface&&padSurface!==surface))return false;
+    if(e.pointerType==='mouse'&&e.button===2){
+      if(surface!==padArea||pad.points.size)return false;
+      e.preventDefault();padRightPointer={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false};
+      capturePointer(surface,e.pointerId);return true;
+    }
+    // Touch, pen and mouse use the same relative gesture engine on the dedicated area.
+    if(e.pointerType==='mouse'&&pad.points.size)return false;
+    e.preventDefault();padSurface=surface;
+    capturePointer(surface,e.pointerId);
     pad.down(e.pointerId,e.clientX,e.clientY,performance.now());
+    if(surface===padArea)padArea.classList.add('active');
     clearTimeout(padTimer);padTimer=null;
-    if(pad.points.size===1&&!pad.multi)padTimer=setTimeout(()=>{padTimer=null;if(videoReady&&mode==='trackpad')pad.hold(performance.now());},430);
-    return;
+    if(pad.points.size===1&&!pad.multi)padTimer=setTimeout(()=>{
+      padTimer=null;if(videoReady&&padSurface===surface)pad.hold(performance.now());
+    },430);
+    return true;
   }
-  if(pointer||!e.isPrimary||pad.points.size)return;
-  const p=pos(e);if(!p)return;e.preventDefault();
+  if(pointer||!e.isPrimary||pad.points.size||padRightPointer)return false;
+  const p=pos(e);if(!p)return false;
+  e.preventDefault();
   if(e.pointerType==='mouse')screen.focus({preventScroll:true});
-  if(typeof e.pointerId==='number'){try{screen.setPointerCapture(e.pointerId);}catch{}}
+  capturePointer(screen,e.pointerId);
   pointer={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,drag:(mode==='drag'||(mode==='trackpad'&&e.pointerType==='mouse'))&&e.button!==2,right:e.button===2,moved:false};
   if(pointer.drag){clearMotion();pointer.drag=send({type:'down',...p});}
   else if(!pointer.right&&(mode==='move'||mode==='scroll'))send({type:'move',...p});
+  return true;
 }
 function pointerMove(e){
   if(!videoReady)return;
-  if(mode==='trackpad'&&e.pointerType!=='mouse'){
-    if(pad.points.has(e.pointerId)){e.preventDefault();pad.move(e.pointerId,e.clientX,e.clientY);}
+  if(pad.points.has(e.pointerId)){
+    if(e.pointerType==='mouse'&&e.buttons===0){release();return;}
+    e.preventDefault();pad.move(e.pointerId,e.clientX,e.clientY);return;
+  }
+  if(padRightPointer?.id===e.pointerId){
+    if(e.pointerType==='mouse'&&e.buttons===0){release();return;}
+    if(Math.hypot(e.clientX-padRightPointer.x,e.clientY-padRightPointer.y)>7)padRightPointer.moved=true;
     return;
   }
-  if(!pointer){
-    // External iPad trackpads and mice emit hover PointerEvents.
-    if(e.pointerType==='mouse'&&!e.buttons&&!pad.points.size){
-      const p=pos(e);if(p)queueMotion(p,true);
-    }
-    return;
-  }
+  if(!pointer)return;
   if(pointer.id!==e.pointerId)return;
   if(e.pointerType==='mouse'&&e.buttons===0){release();return;}
   if(Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)>7)pointer.moved=true;
@@ -632,11 +679,17 @@ function pointerMove(e){
   else if(!pointer.right&&mode==='scroll'){const delta=e.clientY-pointer.lastY;if(Math.abs(delta)>12){send({type:'scroll',dy:Math.max(-5,Math.min(5,Math.round(delta/20)||Math.sign(delta)))});pointer.lastY=e.clientY;}}
 }
 function pointerUp(e){
+  if(padRightPointer?.id===e.pointerId){
+    const previous=padRightPointer;padRightPointer=null;e.preventDefault();
+    if(!previous.moved&&Math.hypot(e.clientX-previous.x,e.clientY-previous.y)<=7)padClick('right');
+    return;
+  }
   if(pad.points.has(e.pointerId)){
     clearTimeout(padTimer);padTimer=null;
     e.preventDefault();pad.up(e.pointerId,e.clientX,e.clientY,performance.now());
-    if(!pad.points.size&&pendingMove){
-      const last=pendingMove.p;clearMotion();send({type:'move',...last});
+    if(!pad.points.size){
+      padSurface=null;padArea.classList.remove('active');
+      if(pendingMove){const last=pendingMove.p;clearMotion();send({type:'move',...last});}
     }
     return;
   }
@@ -648,17 +701,24 @@ function pointerUp(e){
   pointer=null;
 }
 function pointerCancelled(e){
-  if(pad.points.has(e.pointerId)||pointer?.id===e.pointerId)release();
+  if(pad.points.has(e.pointerId)||pointer?.id===e.pointerId||padRightPointer?.id===e.pointerId)release();
 }
 function pointerOnly(handler){
   return e=>{if(!(nativeTouch&&e.pointerType==='touch'))handler(e);};
 }
-screen.addEventListener('pointerdown',pointerOnly(pointerDown));
-screen.addEventListener('pointermove',pointerOnly(pointerMove));
-// The window fallback sees releases even when pointer capture failed.
+for(const surface of [screen,padArea]){
+  surface.addEventListener('pointerdown',pointerOnly(e=>pointerDown(e,surface)));
+  surface.addEventListener('lostpointercapture',pointerOnly(pointerCancelled));
+  surface.addEventListener('contextmenu',e=>e.preventDefault());
+}
+window.addEventListener('pointermove',pointerOnly(pointerMove),true);
+screen.addEventListener('pointermove',pointerOnly(e=>{
+  if(videoReady&&e.pointerType==='mouse'&&!e.buttons&&!pointer&&!pad.points.size&&!padRightPointer){
+    const p=pos(e);if(p)queueMotion(p,true);
+  }
+}));
 window.addEventListener('pointerup',pointerOnly(pointerUp),true);
 window.addEventListener('pointercancel',pointerOnly(pointerCancelled),true);
-screen.addEventListener('lostpointercapture',pointerOnly(pointerCancelled));
 if(nativeTouch){
   const list=t=>Array.from(t||[]);
   const touchId=t=>'touch:'+t.identifier;
@@ -668,19 +728,20 @@ if(nativeTouch){
     return {pointerId:id,pointerType:'touch',button:0,buttons:1,isPrimary:!pointer||pointer.id===id,
       clientX:t.clientX,clientY:t.clientY,target:t.target||event.target,preventDefault:()=>event.preventDefault()};
   }
-  screen.addEventListener('touchstart',e=>{
-    if(e.target.closest?.('button')||!videoReady||dc?.readyState!=='open')return;
-    const changed=list(e.changedTouches);
-    // Check previous contacts against the active list excluding fresh contacts.
-    const fresh=new Set(ids(changed));
-    if([...fresh].some(id=>touchContacts.has(id)))release();
-    touchContacts.reconcile(ids(e.touches).filter(id=>!fresh.has(id)));
-    e.preventDefault();
-    for(const t of changed){
-      const id=touchId(t);
-      touchContacts.add(id);pointerDown(adapt(e,t));
-    }
-  },{passive:false});
+  for(const surface of [screen,padArea]){
+    surface.addEventListener('touchstart',e=>{
+      if(e.target.closest?.('button')||!videoReady||dc?.readyState!=='open')return;
+      const changed=list(e.changedTouches).filter(t=>surface.contains(t.target||e.target));
+      if(!changed.length)return;
+      const fresh=new Set(ids(changed));
+      if([...fresh].some(id=>touchContacts.has(id)))release();
+      touchContacts.reconcile(ids(e.touches).filter(id=>!fresh.has(id)));
+      e.preventDefault();
+      for(const t of changed){
+        if(pointerDown(adapt(e,t),surface))touchContacts.add(touchId(t));
+      }
+    },{passive:false});
+  }
   window.addEventListener('touchmove',e=>{
     if(!touchContacts.ids.size)return;
     if(!touchContacts.reconcile(ids(e.touches)))return;
@@ -698,29 +759,41 @@ if(nativeTouch){
     for(const t of changed){
       pointerUp(adapt(e,t));touchContacts.remove(touchId(t));
     }
-    if(!touchContacts.ids.size&& (pointer||pad.points.size))release();
+    if(!touchContacts.ids.size&&(pointer||pad.points.size))release();
   },{capture:true,passive:false});
   window.addEventListener('touchcancel',e=>{
     if(touchContacts.ids.size&&(!e.changedTouches?.length||list(e.changedTouches).some(t=>touchContacts.has(touchId(t)))))release();
   },{capture:true,passive:false});
 }
 window.addEventListener('blur',release);
-screen.addEventListener('contextmenu',e=>e.preventDefault());
-screen.addEventListener('wheel',e=>{
+function wheelScroll(e,surface){
   if(!videoReady||dc?.readyState!=='open')return;
-  const p=pos(e);if(!p)return;e.preventDefault();
-  clearMotion();send({type:'move',...p});
+  const p=surface===screen?pos(e):null;
+  if(surface===screen&&!p)return;
+  e.preventDefault();clearMotion();
+  send({type:'move',...(p||cursor)});
   const delta=v=>v?-Math.max(-5,Math.min(5,Math.round(v/(e.deltaMode===1?3:50))||Math.sign(v))):0;
   if(e.deltaX||e.deltaY)send({type:'scroll',dx:delta(e.deltaX),dy:delta(e.deltaY)});
-},{passive:false});
-async function exitFull(){if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}screen.classList.remove('expanded');}
+}
+screen.addEventListener('wheel',e=>wheelScroll(e,screen),{passive:false});
+padArea.addEventListener('wheel',e=>wheelScroll(e,padArea),{passive:false});
+async function exitFull(){
+  release();
+  if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}
+  remoteSurface.classList.remove('expanded');drawCursor();
+}
 $('exitFull').addEventListener('click',exitFull);
-$('fullscreen').addEventListener('click',async()=>{if(document.fullscreenElement||screen.classList.contains('expanded')){await exitFull();return;}if(screen.requestFullscreen){try{await screen.requestFullscreen();return;}catch{}}screen.classList.add('expanded');});
+$('fullscreen').addEventListener('click',async()=>{
+  if(document.fullscreenElement||remoteSurface.classList.contains('expanded')){await exitFull();return;}
+  release();
+  if(remoteSurface.requestFullscreen){try{await remoteSurface.requestFullscreen();return;}catch{}}
+  remoteSurface.classList.add('expanded');drawCursor();
+});
 function sendKey(key,extra=[]){if(!send({type:'key',key,mods:[...new Set([...mods,...extra])]}))return;mods.clear();document.querySelectorAll('[data-mod]').forEach(b=>b.setAttribute('aria-pressed','false'));}
 document.querySelectorAll('[data-mod]').forEach(b=>b.addEventListener('click',()=>{const m=b.dataset.mod;mods.has(m)?mods.delete(m):mods.add(m);b.setAttribute('aria-pressed',String(mods.has(m)));}));
 document.querySelectorAll('[data-key]').forEach(b=>b.addEventListener('click',()=>sendKey(b.dataset.key)));
 $('textForm').addEventListener('submit',e=>{e.preventDefault();const t=$('text').value;if(t&&send({type:'text',text:t}))$('text').value='';});
-screen.addEventListener('keydown',e=>{if(e.key==='Escape'&&(screen.classList.contains('expanded')||document.fullscreenElement)){exitFull();return;}if(e.isComposing||!videoReady||dc?.readyState!=='open')return;const m=[];if(e.ctrlKey)m.push('Ctrl');if(e.altKey)m.push('Alt');if(e.shiftKey)m.push('Shift');if(e.metaKey)m.push('Meta');if(/^(Enter|Backspace|Tab|Escape|Arrow(Up|Down|Left|Right)|Delete|Home|End|PageUp|PageDown|F([1-9]|1[0-2]))$/.test(e.key)||((e.ctrlKey||e.metaKey||e.altKey)&&/^[a-zA-Z0-9]$/.test(e.key))){e.preventDefault();sendKey(e.key,m);}else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();send({type:'text',text:e.key});}});
+screen.addEventListener('keydown',e=>{if(e.key==='Escape'&&(remoteSurface.classList.contains('expanded')||document.fullscreenElement)){exitFull();return;}if(e.isComposing||!videoReady||dc?.readyState!=='open')return;const m=[];if(e.ctrlKey)m.push('Ctrl');if(e.altKey)m.push('Alt');if(e.shiftKey)m.push('Shift');if(e.metaKey)m.push('Meta');if(/^(Enter|Backspace|Tab|Escape|Arrow(Up|Down|Left|Right)|Delete|Home|End|PageUp|PageDown|F([1-9]|1[0-2]))$/.test(e.key)||((e.ctrlKey||e.metaKey||e.altKey)&&/^[a-zA-Z0-9]$/.test(e.key))){e.preventDefault();sendKey(e.key,m);}else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();send({type:'text',text:e.key});}});
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){finish('画面を離れたため接続を停止しました。');}
   else if(authenticated&&autoWanted)connect();
@@ -728,4 +801,4 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pagehide',()=>finish());
 window.addEventListener('pageshow',e=>{if(e.persisted)initialize();});
 
-setMode(preferredMode);setInputEnabled(false);initialize();
+setMode(preferredMode);setPadVisible(padVisible,false);setInputEnabled(false);initialize();
