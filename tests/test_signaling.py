@@ -1,122 +1,120 @@
-import sys
 import unittest
-from pathlib import Path
-from aiohttp.test_utils import TestClient, TestServer
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import make_app, PAIR_TTL, APPROVAL_TTL, NEGOTIATION_TTL
+from aiohttp.test_utils import TestClient,TestServer
+from server import make_app,COOKIE,NEGOTIATION_TTL,expired
 
-class SignalingTest(unittest.IsolatedAsyncioTestCase):
+PASSWORD='test-only-password-strong-12345'
+class PrivateTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.client = TestClient(TestServer(make_app()))
+        self.client=TestClient(TestServer(make_app(PASSWORD)))
         await self.client.start_server()
+        self.origin=str(self.client.make_url('/')).rstrip('/')
+        self.state=self.client.server.app['state']
     async def asyncTearDown(self):
         await self.client.close()
-    async def create_pair(self):
-        host = await self.client.ws_connect('/ws')
-        await host.send_json({'type':'host'})
-        registration = await host.receive_json(timeout=2)
-        self.assertEqual(registration['type'],'registered')
-        self.assertEqual(len(registration['code']),12)
-        viewer = await self.client.ws_connect('/ws')
-        await viewer.send_json({'type':'join','code':registration['code']})
-        pending = await viewer.receive_json(timeout=2)
-        request = await host.receive_json(timeout=2)
-        self.assertEqual(pending['challenge'],request['challenge'])
-        return host,viewer,registration['code'],pending['challenge']
-    async def test_full_approved_exchange(self):
-        host,viewer,code,challenge = await self.create_pair()
-        await host.send_json({'type':'approve','challenge':challenge})
-        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'approved')
-        self.assertEqual((await host.receive_json(timeout=2))['type'],'approved')
-        await viewer.send_json({'type':'offer','sdp':'test-offer'})
-        self.assertEqual((await host.receive_json(timeout=2))['sdp'],'test-offer')
-        await host.send_json({'type':'answer','sdp':'test-answer'})
-        self.assertEqual((await viewer.receive_json(timeout=2))['sdp'],'test-answer')
-        duplicate = await self.client.ws_connect('/ws')
-        await duplicate.send_json({'type':'join','code':code})
-        self.assertEqual((await duplicate.receive_json(timeout=2))['type'],'error')
-        await duplicate.close()
-        await viewer.send_json({'type':'leave'})
-        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
-    async def test_offer_before_approval(self):
-        host,viewer,_,_ = await self.create_pair()
-        await viewer.send_json({'type':'offer','sdp':'not allowed'})
-        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
-    async def test_incorrect_challenge(self):
-        host,viewer,_,challenge = await self.create_pair()
-        await host.send_json({'type':'approve','challenge': '000000' if challenge!='000000' else '111111'})
-        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ended')
-    async def test_decline(self):
-        host,viewer,_,_ = await self.create_pair()
-        await host.send_json({'type':'decline'})
-        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ended')
-    async def test_viewer_cannot_approve(self):
-        host,viewer,_,challenge = await self.create_pair()
-        await viewer.send_json({'type':'approve','challenge':challenge})
-        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
-    async def test_health_and_assets(self):
+    async def login(self):
+        r=await self.client.post('/auth/login',headers={'Origin':self.origin},json={'password':PASSWORD})
+        self.assertEqual(r.status,200)
+        self.assertIn('HttpOnly',r.headers['Set-Cookie'])
+        self.assertIn('SameSite=Strict',r.headers['Set-Cookie'])
+        return r.cookies[COOKIE].value
+    async def host(self):
+        h=await self.client.ws_connect('/ws')
+        await h.send_json({'type':'host','password':PASSWORD})
+        self.assertEqual((await h.receive_json(timeout=4))['type'],'registered')
+        return h
+    async def viewer(self,token):
+        v=await self.client.ws_connect('/ws',headers={'Origin':self.origin,'Cookie':f'{COOKIE}={token}'})
+        await v.send_json({'type':'join'})
+        return v
+    async def pair(self):
+        token=await self.login()
+        h=await self.host()
+        v=await self.viewer(token)
+        self.assertEqual((await h.receive_json(timeout=4))['type'],'approved')
+        self.assertEqual((await v.receive_json(timeout=4))['type'],'approved')
+        return h,v,token
+    async def test_assets(self):
         self.assertEqual(await (await self.client.get('/health')).json(),{'ok':True})
-        for path in ('/','/assets/app.js','/assets/style.css','/config'):
+        for path in ('/','/assets/app.js','/assets/style.css','/auth/status'):
             r=await self.client.get(path)
             self.assertEqual(r.status,200)
             self.assertIn('no-store',r.headers['Cache-Control'])
-    async def test_plain_http_to_websocket_is_not_server_error(self):
-        r = await self.client.get('/ws')
-        self.assertEqual(r.status,426)
-        self.assertEqual((await r.json())['error'],'WEBSOCKET_UPGRADE_REQUIRED')
-        self.assertEqual(self.client.server.app['clients'],0)
-    async def test_websocket_probe_creates_no_room(self):
-        viewer = await self.client.ws_connect('/ws')
-        await viewer.send_json({'type':'probe'})
-        self.assertEqual(await viewer.receive_json(timeout=2),{'type':'ready'})
-        await viewer.close()
-        self.assertEqual(len(self.client.server.app['rooms']),0)
-    async def test_same_origin_websocket(self):
-        origin = str(self.client.make_url('/')).rstrip('/')
-        viewer = await self.client.ws_connect('/ws',headers={'Origin':origin})
-        await viewer.send_json({'type':'probe'})
-        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ready')
-        await viewer.close()
-    async def test_expired_pair_code(self):
-        host = await self.client.ws_connect('/ws')
-        await host.send_json({'type':'host'})
-        code = (await host.receive_json(timeout=2))['code']
-        self.client.server.app['rooms'][code].created -= PAIR_TTL + 1
-        viewer = await self.client.ws_connect('/ws')
-        await viewer.send_json({'type':'join','code':code})
-        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'error')
-        await host.close()
-    async def test_expired_approval(self):
-        host,viewer,code,challenge = await self.create_pair()
-        self.client.server.app['rooms'][code].requested -= APPROVAL_TTL + 1
-        await host.send_json({'type':'approve','challenge':challenge})
-        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'ended')
+        self.assertEqual((await self.client.get('/assets/unknown')).status,404)
+    async def test_auth_required(self):
+        self.assertEqual((await self.client.get('/config')).status,401)
+        h=await self.host()
+        v=await self.viewer('fake')
+        self.assertEqual((await v.receive_json(timeout=4))['code'],'AUTH_REQUIRED')
+        self.assertEqual(self.state.room.phase,'waiting')
+    async def test_bad_password_and_rate_limit(self):
+        for _ in range(8):
+            r=await self.client.post('/auth/login',headers={'Origin':self.origin},json={'password':'bad'})
+            self.assertEqual(r.status,401)
+        r=await self.client.post('/auth/login',headers={'Origin':self.origin},json={'password':'bad'})
+        self.assertEqual(r.status,429)
+    async def test_cross_origin(self):
+        r=await self.client.post('/auth/login',headers={'Origin':'https://example.invalid'},json={'password':PASSWORD})
+        self.assertEqual(r.status,403)
+    async def test_host_auth(self):
+        h=await self.client.ws_connect('/ws')
+        await h.send_json({'type':'host'})
+        self.assertEqual((await h.receive_json(timeout=4))['code'],'AUTH_REQUIRED')
+        self.assertIsNone(self.state.room)
+    async def test_waiting_never_expires(self):
+        h=await self.host()
+        self.assertFalse(expired(self.state.room))
+    async def test_offline(self):
+        v=await self.viewer(await self.login())
+        self.assertEqual((await v.receive_json(timeout=4))['code'],'HOST_OFFLINE')
+    async def test_reconnect(self):
+        h,v,token=await self.pair()
+        await v.send_json({'type':'offer','sdp':'offer'})
+        self.assertEqual((await h.receive_json(timeout=4))['sdp'],'offer')
+        await h.send_json({'type':'answer','sdp':'answer'})
+        self.assertEqual((await v.receive_json(timeout=4))['sdp'],'answer')
+        await v.send_json({'type':'leave'})
+        self.assertEqual((await h.receive_json(timeout=4))['type'],'ended')
+        self.assertIsNone(self.state.room)
+        h2=await self.host()
+        v2=await self.viewer(token)
+        self.assertEqual((await h2.receive_json(timeout=4))['type'],'approved')
+        self.assertEqual((await v2.receive_json(timeout=4))['type'],'approved')
+    async def test_abrupt_disconnect(self):
+        h,v,_=await self.pair()
+        await v.close()
+        self.assertEqual((await h.receive_json(timeout=6))['type'],'ended')
+        self.assertIsNone(self.state.room)
+    async def test_second_viewer(self):
+        h,v,token=await self.pair()
+        other=await self.viewer(token)
+        self.assertEqual((await other.receive_json(timeout=4))['code'],'HOST_BUSY')
+    async def test_second_host(self):
+        h=await self.host()
+        other=await self.client.ws_connect('/ws')
+        await other.send_json({'type':'host','password':PASSWORD})
+        self.assertEqual((await other.receive_json(timeout=4))['code'],'HOST_BUSY')
     async def test_expired_negotiation(self):
-        host,viewer,code,challenge = await self.create_pair()
-        await host.send_json({'type':'approve','challenge':challenge})
-        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'approved')
-        self.assertEqual((await host.receive_json(timeout=2))['type'],'approved')
-        self.client.server.app['rooms'][code].approved -= NEGOTIATION_TTL + 1
-        await viewer.send_json({'type':'offer','sdp':'late-offer'})
-        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
-    async def test_disconnect_while_waiting_for_approval(self):
-        host,viewer,_,_ = await self.create_pair()
-        await viewer.close()
-        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
-    async def test_bad_json_closes_session(self):
-        host,viewer,_,_ = await self.create_pair()
-        await viewer.send_str('{bad json')
-        self.assertEqual((await host.receive_json(timeout=2))['type'],'ended')
-    async def test_assets_are_allowlisted(self):
-        for path in ('/assets/index.html','/assets/../server.py','/assets/unknown'):
-            self.assertEqual((await self.client.get(path)).status,404)
-    async def test_unknown_code(self):
-        viewer=await self.client.ws_connect('/ws')
-        await viewer.send_json({'type':'join','code':'000000000000'})
-        self.assertEqual((await viewer.receive_json(timeout=2))['type'],'error')
-    async def test_cross_origin_denied(self):
-        with self.assertRaises(Exception):
-            await self.client.ws_connect('/ws',headers={'Origin':'https://example.invalid'})
-
-if __name__ == '__main__':
-    unittest.main()
+        h,v,_=await self.pair()
+        self.state.room.started-=NEGOTIATION_TTL+1
+        await v.send_json({'type':'offer','sdp':'late'})
+        self.assertEqual((await h.receive_json(timeout=4))['type'],'ended')
+    async def test_logout(self):
+        h,v,token=await self.pair()
+        r=await self.client.post('/auth/logout',headers={'Origin':self.origin,'Cookie':f'{COOKIE}={token}'},json={})
+        self.assertEqual(r.status,200)
+        self.assertFalse(self.state.valid(token))
+        self.assertEqual((await h.receive_json(timeout=4))['type'],'ended')
+    async def test_malformed(self):
+        h,v,_=await self.pair()
+        await v.send_str('{bad json')
+        self.assertEqual((await h.receive_json(timeout=4))['type'],'ended')
+    async def test_probe(self):
+        self.assertEqual((await self.client.get('/ws')).status,426)
+        ws=await self.client.ws_connect('/ws')
+        await ws.send_json({'type':'probe'})
+        self.assertEqual(await ws.receive_json(timeout=4),{'type':'ready'})
+    async def test_unconfigured_fails_closed(self):
+        async with TestClient(TestServer(make_app(''))) as c:
+            ws=await c.ws_connect('/ws')
+            await ws.send_json({'type':'host','password':PASSWORD})
+            self.assertEqual((await ws.receive_json(timeout=4))['code'],'NOT_CONFIGURED')

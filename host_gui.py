@@ -1,162 +1,225 @@
-"""Visible, manually started PC-LINK host. No unattended access."""
+"""Visible personal host; first-time opt-in, then auto-wait on application launch."""
 import asyncio
+import platform
 import queue
 import sys
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 import webbrowser
+import keyring
 import host
 
 URL = 'https://pc-link-remote.onrender.com'
+SERVICE = 'PC-LINK personal desktop'
+ACCOUNT = URL
+BG = '#10141c'
+PANEL = '#1b2330'
+LINE = '#303b4a'
+TEXT = '#edf2f8'
+MUTED = '#9eacc0'
+BLUE = '#427ff5'
+GREEN = '#58d6a0'
+AMBER = '#f2c36e'
+RED = '#ff9a9a'
+FONT = 'Segoe UI' if platform.system() == 'Windows' else 'Helvetica Neue'
 
-async def session(events, answers, cancel):
-    async def approve(expected):
-        events.put(('approval', 'iPadの確認番号を入力して許可してください。'))
-        try:
-            async def read():
-                while not cancel.is_set():
-                    try:
-                        answer = answers.get_nowait()
-                        return isinstance(answer, str) and answer == expected
-                    except queue.Empty:
-                        await asyncio.sleep(.1)
-                return False
-            return await asyncio.wait_for(read(), timeout=40)
-        except asyncio.TimeoutError:
-            events.put(('status', '接続承認の期限が切れました。'))
-            return False
-        finally:
-            events.put(('approval_done', ''))
+def valid_password(value):
+    return isinstance(value,str) and 20 <= len(value) <= 128 and value.isascii()
 
-    async def wait_for_stop():
+async def session(password, events, cancel):
+    async def watch_stop():
         while not cancel.is_set():
             await asyncio.sleep(.1)
-
-    task = asyncio.create_task(host.run(URL, approve=approve,
-        notify=lambda kind, value: events.put((kind, value))))
-    stopper = asyncio.create_task(wait_for_stop())
+    task = asyncio.create_task(host.wait_continuously(URL,password,
+        notify=lambda kind,value: events.put((kind,value))))
+    stopper = asyncio.create_task(watch_stop())
     try:
-        done, _ = await asyncio.wait((task, stopper), return_when=asyncio.FIRST_COMPLETED)
+        done,_ = await asyncio.wait((task,stopper),return_when=asyncio.FIRST_COMPLETED)
         if task in done:
             await task
     finally:
         task.cancel()
         stopper.cancel()
-        await asyncio.gather(task, stopper, return_exceptions=True)
+        await asyncio.gather(task,stopper,return_exceptions=True)
 
 class HostWindow:
-    def __init__(self, root):
-        self.root = root
-        self.events = queue.Queue()
-        self.answers = None
-        self.cancel = None
-        self.thread = None
-        self.approval = False
-        self.closing = False
-        self.error = False
-        self.final_status = None
+    def __init__(self,root):
+        self.root=root
+        self.events=queue.Queue()
+        self.cancel=None
+        self.thread=None
+        self.closing=False
+        self.running=False
+        self.error=False
+        self.saved=False
+        self.active_password=None
+        self.store_requested=False
         root.title('PC-LINK')
-        root.geometry('520x490')
-        root.minsize(460, 460)
-        root.protocol('WM_DELETE_WINDOW', self.close)
-        style = ttk.Style(root)
-        style.configure('Heading.TLabel', font=('TkDefaultFont', 21, 'bold'))
-        style.configure('Code.TLabel', font=('TkFixedFont', 25, 'bold'))
-        panel = ttk.Frame(root, padding=24)
-        panel.pack(fill='both', expand=True)
-        ttk.Label(panel, text='PC-LINK', style='Heading.TLabel').pack(anchor='w')
-        ttk.Label(panel, text='Remote Desktop · Preview 0.2.2').pack(anchor='w', pady=(0, 18))
-        self.state = tk.StringVar(value='停止中 · 画面は共有されていません')
-        ttk.Label(panel, textvariable=self.state, wraplength=440).pack(anchor='w', fill='x', pady=(0, 12))
-        ttk.Label(panel, text='iPadに入力する接続コード').pack(anchor='w')
-        self.code = tk.StringVar(value='---- ---- ----')
-        ttk.Label(panel, textvariable=self.code, style='Code.TLabel').pack(anchor='w', pady=(4, 8))
-        self.copy = ttk.Button(panel, text='コードをコピー', command=self.copy_code, state='disabled')
-        self.copy.pack(anchor='w')
-        ttk.Separator(panel).pack(fill='x', pady=16)
-        self.verify = tk.StringVar()
-        ttk.Label(panel, text='iPadに表示された6桁の確認番号').pack(anchor='w')
-        self.entry = ttk.Entry(panel, textvariable=self.verify, state='disabled', width=18)
-        self.entry.pack(anchor='w', pady=(6, 8))
-        self.entry.bind('<Return>', lambda _: self.answer(True))
-        approval_buttons = ttk.Frame(panel)
-        approval_buttons.pack(fill='x')
-        self.allow = ttk.Button(approval_buttons, text='画面と操作を許可', command=lambda: self.answer(True), state='disabled')
-        self.allow.pack(side='left')
-        self.deny = ttk.Button(approval_buttons, text='拒否', command=lambda: self.answer(False), state='disabled')
-        self.deny.pack(side='left', padx=8)
-        ttk.Label(panel, text='必ず自分のiPadに表示された番号を入力してください。', wraplength=440).pack(anchor='w', pady=8)
-        ttk.Separator(panel).pack(fill='x', pady=10)
-        controls = ttk.Frame(panel)
-        controls.pack(fill='x')
-        self.start_button = ttk.Button(controls, text='接続待機を開始', command=self.start)
-        self.start_button.pack(side='left')
-        self.stop_button = ttk.Button(controls, text='共有を停止', command=self.stop, state='disabled')
-        self.stop_button.pack(side='left', padx=8)
-        ttk.Button(panel, text='Webサイトを開く', command=lambda: webbrowser.open(URL)).pack(anchor='w', pady=(10, 0))
-        root.after(80, self.poll)
+        root.geometry('560x580')
+        root.minsize(480,540)
+        root.configure(bg=BG)
+        root.protocol('WM_DELETE_WINDOW',self.close)
+        style=ttk.Style(root)
+        style.theme_use('clam')
+        style.configure('Primary.TButton',background=BLUE,foreground='white',bordercolor=BLUE,
+            lightcolor=BLUE,darkcolor=BLUE,padding=(14,11),font=(FONT,11,'bold'))
+        style.map('Primary.TButton',background=[('disabled','#344154'),('active','#508dfc')],foreground=[('disabled',MUTED)])
+        style.configure('Quiet.TButton',background=PANEL,foreground=TEXT,bordercolor=LINE,
+            lightcolor=PANEL,darkcolor=PANEL,padding=(12,9),font=(FONT,10))
+        style.map('Quiet.TButton',background=[('active','#293545')],foreground=[('disabled',MUTED)])
+        style.configure('Stop.TButton',background='#392830',foreground=RED,bordercolor='#6b414d',
+            lightcolor='#392830',darkcolor='#392830',padding=(12,11),font=(FONT,11,'bold'))
+        style.map('Stop.TButton',background=[('active','#56313d'),('disabled','#242a35')],foreground=[('disabled',MUTED)])
+        style.configure('Private.TEntry',fieldbackground=BG,foreground=TEXT,insertcolor=TEXT,bordercolor=LINE,padding=10)
+        outer=tk.Frame(root,bg=BG,padx=28,pady=24)
+        outer.pack(fill='both',expand=True)
+        top=tk.Frame(outer,bg=BG)
+        top.pack(fill='x')
+        logo=tk.Canvas(top,width=48,height=48,bg=BG,highlightthickness=0)
+        logo.pack(side='left',padx=(0,13))
+        logo.create_rectangle(2,2,46,46,fill='#213657',outline='')
+        logo.create_rectangle(10,11,38,31,outline='#a8c9ff',width=2)
+        logo.create_line(24,31,24,37,12,37,36,37,fill='#a8c9ff',width=2)
+        titles=tk.Frame(top,bg=BG)
+        titles.pack(side='left',fill='x',expand=True)
+        tk.Label(titles,text='PC-LINK',bg=BG,fg=TEXT,font=(FONT,23,'bold'),anchor='w').pack(fill='x')
+        tk.Label(titles,text='Personal Remote Desktop',bg=BG,fg=MUTED,font=(FONT,10),anchor='w').pack(fill='x')
+        tk.Label(top,text='0.3',bg=BG,fg=MUTED,font=(FONT,10)).pack(side='right')
+        status_card=tk.Frame(outer,bg=PANEL,highlightbackground=LINE,highlightthickness=1,padx=20,pady=20)
+        status_card.pack(fill='x',pady=(25,16))
+        self.chip=tk.Label(status_card,text='●  停止中',bg=PANEL,fg=MUTED,font=(FONT,11,'bold'),anchor='w')
+        self.chip.pack(fill='x')
+        self.headline=tk.Label(status_card,text='PCを準備しています',bg=PANEL,fg=TEXT,font=(FONT,19,'bold'),anchor='w')
+        self.headline.pack(fill='x',pady=(12,8))
+        self.detail=tk.Label(status_card,text='初回の本人認証を確認しています。',bg=PANEL,fg=MUTED,
+            font=(FONT,11),anchor='w',justify='left',wraplength=420)
+        self.detail.pack(fill='x')
+        self.setup=tk.Frame(outer,bg=BG)
+        self.setup.pack(fill='x')
+        tk.Label(self.setup,text='初回設定',bg=BG,fg=TEXT,font=(FONT,12,'bold'),anchor='w').pack(fill='x')
+        tk.Label(self.setup,text='Renderで設定した本人用パスワードを入力してください。',bg=BG,fg=MUTED,
+            font=(FONT,10),wraplength=450,justify='left',anchor='w').pack(fill='x',pady=(5,8))
+        self.password=tk.StringVar()
+        self.entry=ttk.Entry(self.setup,textvariable=self.password,show='*',style='Private.TEntry')
+        self.entry.pack(fill='x')
+        self.entry.bind('<Return>',lambda _: self.start_from_entry())
+        self.start_button=ttk.Button(self.setup,text='保存して自動待機を開始',style='Primary.TButton',command=self.start_from_entry)
+        self.start_button.pack(fill='x',pady=(10,0))
+        self.actions=tk.Frame(outer,bg=BG)
+        self.actions.pack(fill='x',pady=(12,0))
+        self.resume_button=ttk.Button(self.actions,text='待機を再開',style='Primary.TButton',command=self.resume,state='disabled')
+        self.resume_button.pack(side='left',fill='x',expand=True,padx=(0,5))
+        self.stop_button=ttk.Button(self.actions,text='共有・待機を停止',style='Stop.TButton',command=self.stop,state='disabled')
+        self.stop_button.pack(side='left',fill='x',expand=True,padx=(5,0))
+        ttk.Button(outer,text='PC-LINKのWebサイトを開く',style='Quiet.TButton',command=lambda:webbrowser.open(URL)).pack(fill='x',pady=(9,0))
+        self.forget_button=ttk.Button(outer,text='保存した認証情報を削除',style='Quiet.TButton',command=self.forget,state='disabled')
+        self.forget_button.pack(fill='x',pady=(9,0))
+        tk.Label(outer,text='本人認証済みの端末のみ接続できます。アプリを閉じると停止します。',
+            bg=BG,fg=MUTED,font=(FONT,10),wraplength=450,justify='left',anchor='w').pack(fill='x',pady=(14,0))
+        root.after(80,self.poll)
+        root.after(150,self.load_saved)
 
-    def copy_code(self):
-        value = self.code.get()
-        if len(value) == 14 and value[0] != '-':
-            self.root.clipboard_clear()
-            self.root.clipboard_append(value)
+    def status(self,kind,detail):
+        titles={'waiting':('●  オンライン',GREEN,'接続待機中'),
+                'sharing':('●  共有中',GREEN,'リモート接続中'),
+                'starting':('●  接続中',AMBER,'準備しています'),
+                'stopped':('●  停止中',MUTED,'待機を停止しました'),
+                'setup':('●  初回設定',AMBER,'本人認証が必要です'),
+                'error':('●  エラー',RED,'接続できません')}
+        label,color,title=titles.get(kind,titles['starting'])
+        self.chip.configure(text=label,fg=color)
+        self.headline.configure(text=title)
+        self.detail.configure(text=detail)
 
-    def set_approval(self, active):
-        self.approval = active
-        state = 'normal' if active else 'disabled'
-        self.entry.configure(state=state)
-        self.allow.configure(state=state)
-        self.deny.configure(state=state)
-        self.verify.set('')
-        if active:
-            self.entry.focus_set()
+    def show_setup(self,show):
+        if show:
+            if not self.setup.winfo_ismapped():
+                self.setup.pack(fill='x',before=self.actions)
+        else:
+            self.setup.pack_forget()
 
-    def answer(self, allow):
-        if not self.approval or self.answers is None:
+    def load_saved(self):
+        if self.running or self.closing:
             return
-        value = self.verify.get().strip()
-        if allow and (len(value) != 6 or not value.isascii() or not value.isdigit()):
-            messagebox.showinfo('確認番号', 'iPadに表示された6桁の数字を入力してください。', parent=self.root)
+        try:
+            value=keyring.get_password(SERVICE,ACCOUNT)
+        except Exception:
+            self.status('setup','OSの認証情報ストアが利用できません。入力して開始できますが、次回起動時も入力が必要です。')
             return
-        self.answers.put(value if allow else None)
-        self.set_approval(False)
-        self.state.set('承認を確認中…' if allow else '接続を拒否しています…')
+        if valid_password(value):
+            self.saved=True
+            self.forget_button.configure(state='normal')
+            self.show_setup(False)
+            self.launch(value,False)
+        else:
+            self.status('setup','最初の一度だけ、本人用パスワードを登録してください。')
 
-    def start(self):
-        if self.thread and self.thread.is_alive():
+    def start_from_entry(self):
+        value=self.password.get()
+        if not valid_password(value):
+            messagebox.showinfo('本人認証','20〜128文字の半角パスワードを入力してください。',parent=self.root)
             return
-        self.error = False
-        self.final_status = None
-        self.answers = queue.Queue()
-        self.cancel = threading.Event()
-        self.code.set('---- ---- ----')
-        self.copy.configure(state='disabled')
-        self.set_approval(False)
+        self.password.set('')
+        self.launch(value,True)
+
+    def launch(self,password,store):
+        if self.running or self.closing or (self.thread and self.thread.is_alive()):
+            return
+        self.running=True
+        self.error=False
+        self.active_password=password
+        self.store_requested=store
+        self.cancel=threading.Event()
         self.start_button.configure(state='disabled')
+        self.resume_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
-        self.state.set('接続サーバーに接続中…')
+        self.forget_button.configure(state='disabled')
+        self.entry.configure(state='disabled')
+        self.show_setup(False)
+        self.status('starting','接続サーバーを確認しています…')
         def worker():
             try:
-                asyncio.run(session(self.events, self.answers, self.cancel))
+                asyncio.run(session(password,self.events,self.cancel))
+            except host.HostAuthError as exc:
+                self.events.put(('auth_error',str(exc)))
             except Exception as exc:
-                self.events.put(('error', f'{type(exc).__name__}: {exc}'))
+                self.events.put(('error',f'{type(exc).__name__}: {exc}'))
             finally:
-                self.events.put(('finished', ''))
-        self.thread = threading.Thread(target=worker, daemon=True)
+                self.events.put(('finished',''))
+        self.thread=threading.Thread(target=worker,daemon=True)
         self.thread.start()
+
+    def resume(self):
+        if self.saved:
+            self.load_saved()
+        else:
+            self.show_setup(True)
+            self.status('setup','本人用パスワードを入力してください。')
 
     def stop(self):
         if self.cancel:
             self.cancel.set()
-        self.set_approval(False)
-        self.copy.configure(state='disabled')
         self.stop_button.configure(state='disabled')
-        self.state.set('共有を停止しています…')
+        self.status('stopped','通信と画面の共有を終了しています…')
+
+    def forget(self):
+        if self.running or (self.thread and self.thread.is_alive()):
+            return
+        try:
+            keyring.delete_password(SERVICE,ACCOUNT)
+        except keyring.errors.PasswordDeleteError:
+            pass
+        except Exception as exc:
+            messagebox.showerror('削除できませんでした',str(exc),parent=self.root)
+            return
+        self.saved=False
+        self.forget_button.configure(state='disabled')
+        self.show_setup(True)
+        self.status('setup','保存した認証情報を削除しました。')
 
     def close(self):
-        self.closing = True
+        self.closing=True
         self.stop()
         if not self.thread or not self.thread.is_alive():
             self.root.destroy()
@@ -164,57 +227,64 @@ class HostWindow:
     def poll(self):
         try:
             while True:
-                kind, value = self.events.get_nowait()
-                if kind == 'code' and not self.cancel.is_set():
-                    self.code.set(value)
-                    self.copy.configure(state='normal')
-                    self.state.set('接続待機中 · まだ共有されていません')
-                elif kind == 'approval' and not self.cancel.is_set():
-                    self.set_approval(True)
-                    self.state.set(value)
-                elif kind == 'approval_done':
-                    self.set_approval(False)
-                elif kind in ('status', 'sharing', 'stopped'):
-                    if kind == 'sharing':
-                        self.state.set('共有中 · PCの画面と操作を許可しました')
-                        self.copy.configure(state='disabled')
-                    elif kind == 'status' and value == 'WebRTC: connected':
-                        self.state.set('共有中 · 停止するには下のボタンを押してください')
-                    else:
-                        self.state.set(value)
-                        if kind == 'stopped':
-                            self.final_status = value
-                elif kind == 'error':
-                    self.error = True
-                    self.state.set('エラー · ' + value[:220])
-                    if not self.closing:
-                        messagebox.showerror('接続できませんでした', value, parent=self.root)
-                elif kind == 'finished':
-                    self.code.set('---- ---- ----')
-                    self.copy.configure(state='disabled')
-                    self.set_approval(False)
+                kind,value=self.events.get_nowait()
+                if kind=='finished':
+                    self.running=False
+                    self.active_password=None
+                    self.store_requested=False
                     self.stop_button.configure(state='disabled')
                     if not self.error:
-                        self.state.set(self.final_status or '停止中 · 画面は共有されていません')
+                        self.status('stopped','待機・画面共有を停止しました。')
+                elif kind in ('auth_error','error'):
+                    self.error=True
+                    if kind=='auth_error':
+                        self.saved=False
+                        self.show_setup(True)
+                    self.status('error',value[:220])
+                elif self.cancel and not self.cancel.is_set():
+                    if kind=='waiting':
+                        if self.store_requested and self.active_password:
+                            try:
+                                keyring.set_password(SERVICE,ACCOUNT,self.active_password)
+                                self.saved=True
+                            except Exception:
+                                value += '（認証情報を保存できませんでした）'
+                            self.store_requested=False
+                        self.status('waiting',value)
+                    elif kind=='sharing':
+                        self.status('sharing',value)
+                    elif kind=='status':
+                        if value=='WebRTC: connected':
+                            self.status('sharing','認証済み端末から操作できます。')
+                        else:
+                            self.status('starting',value)
+                    elif kind=='stopped':
+                        self.status('starting',value)
         except queue.Empty:
             pass
-        if self.closing and (not self.thread or not self.thread.is_alive()):
+        alive=self.thread and self.thread.is_alive()
+        if self.closing and not alive:
             self.root.destroy()
-        else:
-            if self.thread and not self.thread.is_alive() and self.stop_button.instate(['disabled']):
-                self.start_button.configure(state='normal')
-            self.root.after(80, self.poll)
+            return
+        if not self.running and not alive:
+            self.start_button.configure(state='normal')
+            self.entry.configure(state='normal')
+            self.resume_button.configure(state='normal')
+            self.forget_button.configure(state='normal' if self.saved else 'disabled')
+        self.root.after(80,self.poll)
 
 def main():
     if '--self-test' in sys.argv:
         host.configure_platform()
-        assert host.url_for(URL) == 'wss://pc-link-remote.onrender.com/ws'
+        assert host.url_for(URL)=='wss://pc-link-remote.onrender.com/ws'
         assert tk.Tcl().eval('info patchlevel')
+        assert valid_password('test-only-strong-password-1234')
+        assert not valid_password('short')
         return
     host.configure_platform()
-    root = tk.Tk()
+    root=tk.Tk()
     HostWindow(root)
     root.mainloop()
 
-if __name__ == '__main__':
+if __name__=='__main__':
     main()

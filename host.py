@@ -1,5 +1,6 @@
 """Foreground desktop host. Start only on a computer you own or may operate."""
 import argparse
+import getpass
 import asyncio
 import json
 import math
@@ -182,30 +183,13 @@ class Control:
             # Malformed input or denied OS permission must not leave a button held.
             self.release()
 
-async def local_approval(challenge):
-    result = queue.Queue()
-    def read():
-        try:
-            result.put(input('iPadに表示された6桁の番号を入力して許可（それ以外は拒否）: ').strip())
-        except (EOFError, KeyboardInterrupt):
-            result.put('')
-    threading.Thread(target=read, daemon=True).start()
-    deadline = time.monotonic() + 40
-    while time.monotonic() < deadline:
-        try:
-            return result.get_nowait() == challenge
-        except queue.Empty:
-            await asyncio.sleep(.1)
-    return False
+class HostAuthError(RuntimeError):
+    pass
 
 def console_event(kind, value):
-    if kind == 'code':
-        print('\n接続コード: ' + value, flush=True)
-        print('5分間有効・1回限り。iPadでサイトを開き、このコードを入力してください。', flush=True)
-    else:
-        print(value, flush=True)
+    print(value, flush=True)
 
-async def run(url, *, approve=local_approval, notify=console_event):
+async def run(url, password, *, notify=console_event):
     pc = None
     track = None
     control = None
@@ -232,37 +216,28 @@ async def run(url, *, approve=local_approval, notify=console_event):
                 raise RuntimeError(f'HTTPS接続に失敗しました [HTTP] {type(exc).__name__}: {exc}') from exc
             notify('status', 'HTTPS成功 · WebSocketに接続しています…')
             async with session.ws_connect(target, heartbeat=15, max_msg_size=131072) as ws:
-                await ws.send_json({'type': 'host'})
+                await ws.send_json({'type': 'host', 'password': password})
                 first = await ws.receive(timeout=20)
                 if first.type != aiohttp.WSMsgType.TEXT:
-                    raise RuntimeError('接続コードを取得できません [WS-REGISTER]')
+                    raise RuntimeError('待機を開始できません [WS-REGISTER]')
                 registration = json.loads(first.data)
+                if not isinstance(registration, dict):
+                    raise RuntimeError('不正なサーバー応答です [WS-PROTOCOL]')
                 if registration.get('type') != 'registered':
-                    raise RuntimeError(registration.get('message', '接続コードを取得できません [WS-REGISTER]'))
-                code = registration.get('code')
-                if not isinstance(code, str) or not re.fullmatch(r'[0-9A-F]{12}', code):
-                    raise RuntimeError('不正な接続コードです [WS-REGISTER]')
-                notify('code', '-'.join(code[i:i+4] for i in range(0, 12, 4)))
+                    message = registration.get('message', '待機を開始できません [WS-REGISTER]')
+                    if registration.get('code') in ('AUTH_REQUIRED', 'NOT_CONFIGURED', 'RATE_LIMIT'):
+                        raise HostAuthError(message)
+                    raise RuntimeError(message)
+                notify('waiting', '自動接続の待機中 · 画面はまだ共有されていません')
                 messages = asyncio.Queue(maxsize=16)
                 async def incoming():
                     nonlocal pc, track, control, approved, terminal_reason
                     while True:
                         d = await messages.get()
                         kind = d.get('type')
-                        if kind == 'request' and not approved:
-                            notify('status', '接続リクエスト：自分のiPadの確認番号を入力してください。')
-                            challenge = d.get('challenge')
-                            if not isinstance(challenge, str) or not re.fullmatch(r'[0-9]{6}', challenge):
-                                raise RuntimeError('不正な確認番号です [WS-PROTOCOL]')
-                            if not await approve(challenge):
-                                terminal_reason = '接続を許可しませんでした。新しいコードで再試行してください。'
-                                await ws.send_json({'type': 'decline'})
-                                break
+                        if kind == 'approved' and not approved:
                             approved = True
-                            await ws.send_json({'type': 'approve', 'challenge': challenge})
-                            notify('sharing', '画面・操作の共有を許可しました。いつでも停止できます。')
-                        elif kind == 'approved' and approved:
-                            pass
+                            notify('sharing', '本人認証済みの端末が接続しました。画面を共有しています。')
                         elif kind == 'offer' and approved and pc is None:
                             sdp = d.get('sdp')
                             if not isinstance(sdp, str) or not 0 < len(sdp) <= 100000:
@@ -309,7 +284,7 @@ async def run(url, *, approve=local_approval, notify=console_event):
                 watchdog = asyncio.create_task(watch_drag())
                 tasks = (reader, processor, stopper, watchdog)
                 try:
-                    done, _ = await asyncio.wait(tasks, timeout=2100, return_when=asyncio.FIRST_COMPLETED)
+                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     if reader in done:
                         terminal_reason = reader.result()
                     if processor in done:
@@ -341,7 +316,29 @@ async def run(url, *, approve=local_approval, notify=console_event):
         except Exception:
             pass
         finally:
-            notify('stopped', terminal_reason or '共有を停止しました。再接続には新しいコードが必要です。')
+            notify('stopped', terminal_reason or '今回の共有を停止しました。')
+
+async def wait_continuously(url, password, notify=console_event):
+    """Stay available only while the owner keeps the visible application open."""
+    delay = 2
+    while True:
+        registered = False
+        def event(kind, value):
+            nonlocal registered
+            if kind == 'waiting':
+                registered = True
+            notify(kind, value)
+        try:
+            await run(url, password, notify=event)
+        except HostAuthError:
+            raise
+        except Exception as exc:
+            notify('status', f'通信エラー: {type(exc).__name__}: {exc}')
+        if registered:
+            delay = 2
+        notify('status', f'接続待機に戻ります（{delay}秒後）…')
+        await asyncio.sleep(delay)
+        delay = min(delay*2, 30)
 
 def configure_platform():
     if platform.system() not in ('Windows', 'Darwin'):
@@ -362,7 +359,11 @@ def main():
     p.add_argument('--server')
     args = p.parse_args()
     try:
-        asyncio.run(run(args.server or input('公開サイトURL (https://...): ')))
+        url = args.server or input('公開サイトURL (https://...): ')
+        password = getpass.getpass('本人用パスワード: ')
+        if not (20 <= len(password) <= 128 and password.isascii()):
+            raise ValueError('20文字以上128文字以下の半角パスワードを入力してください。')
+        asyncio.run(wait_continuously(url, password))
     except KeyboardInterrupt:
         print('\n終了しました。')
     except Exception as exc:

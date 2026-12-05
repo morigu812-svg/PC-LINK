@@ -1,67 +1,31 @@
 # PC-LINK
 
-iPadのSafariから、自分のWindowsまたはMacを遠隔操作するための試作版（Preview 0.2.2）です。iPadにアプリをインストールする必要はありません。操作されるPCでは専用ホストを手動で起動します。
+自分の Windows / Mac を iPad の Safari などから操作する個人用リモートデスクトップ（Preview 0.3）。
 
-## 起動手順
-
-### 1. 接続サーバー
 公開URL: https://pc-link-remote.onrender.com
 
-RenderのWeb Service（Static Siteではありません）でこのリポジトリのmainを選択し、Pythonランタイム、Build Command: `pip install -r requirements-server.txt`、Start Command: `python server.py`、Health Check: `/health` を設定します。無料プランから試せます。ローカル検証はPython 3.12で以下を実行します。
+## 初回設定
 
-```sh
-python -m pip install -r requirements-server.txt
-python server.py
-```
+1. [Render の PC-LINK Web Service](https://dashboard.render.com/web/srv-dc9q04bm8hqs739aqqi0) の Environment に、環境変数 `PC_LINK_PASSWORD` を設定してください。パスワードマネージャーで生成した20〜128文字の強い半角パスワードを使います。GitHubやソースコードに書かないでください。未設定時は遠隔操作を拒否します。
+2. [Releases](https://github.com/morigu812-svg/PC-LINK/releases) から Preview 0.3 の自分のPC向けアプリを取得します。初回だけ本人用パスワードを入力し、「保存して自動待機を開始」を押します。以後はOSの資格情報ストアから読み出し、アプリ起動時に自動待機します。
+3. iPadで公開URLを開き、同じ本人用パスワードで初回認証します。認証状態はHttpOnly/SameSite Cookieに30日保存されます。以後はサイトを開くだけで接続します。
 
-### 2. PC側（専用アプリ）
-[GitHub Releases](https://github.com/morigu812-svg/PC-LINK/releases) で自分のOSに合った試作版を取得してください。初回ビルドが完了するまで配布ファイルは表示されません。
-- Windows 64-bit: PC-LINK-Windows-x64.exe
-- Apple Silicon Mac: PC-LINK-macOS-AppleSilicon.zip
-- Intel Mac: PC-LINK-macOS-Intel.zip
+接続コードやPC側の毎回の承認番号は不要です。PC側アプリの起動自体が共有待機の許可となります。アプリが停止中・未起動のときは共有できません。アプリを閉じるか停止ボタンを押すと、待機と共有が終了します。切断後はアプリが開いている場合だけ再び待機します。OSの自動起動や隠れた常駐は行いません。PCが起動しログインしている必要があります。
 
-MacはZIPを展開します。Windows版は未署名、Mac版はアドホック署名・未公証の試作版です。組織の管理端末やセキュリティ設定に反する場合は実行しないでください。Macでは画面収録とアクセシビリティの本人による許可が必要です。アプリで「接続待機を開始」を押し、iPadで接続コードを入力し、PC側にiPadの確認番号を入力して共有を許可します。停止ボタンを押すと接続を終了します。
+## 安全性・制限
 
-#### ソースから起動（Python 3.12推奨）
-GitHubからZIPをダウンロードして展開し、そのフォルダーでターミナルを開きます。
+本人所有または明示的な許可を得た端末とネットワークでのみ使用してください。認証済みブラウザからはPC側の都度承認なしで操作できるため、PCおよびiPadを保護してください。端末紛失時はRenderのパスワードを変更して再デプロイしてください。Cookie失効の記録はメモリ上のため再起動時には失われます。PC側の認証情報はWindows資格情報マネージャーまたはMacキーチェーンを利用します。OS側の保存失敗時は再起動後に再入力が必要です。
 
-Windows:
-```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements-host.txt
-.venv\Scripts\python.exe host_gui.py
-```
+映像・操作はWebRTC暗号化通信。STUNのみのため、端末間で通信できないネットワークでは接続できません。TURNなし。WindowsのUAC・ログイン画面、Macの画面収録／アクセシビリティ権限、音声、複数ディスプレイには制限があります。PCをスリープさせない状態で利用してください。無署名／未公証の試作版です。実機検証は必要です。
 
-macOS:
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-host.txt
-.venv/bin/python host_gui.py
-```
+## 開発・テスト
 
-公開サイトのURLは専用アプリに設定済みです。macOSでは画面収録・アクセシビリティの許可が必要です。PC側はログイン状態でホストを開いたままにします。
+Python 3.12推奨。サーバー: pip install -r requirements-server.txt / python server.py。起動前にPC_LINK_PASSWORDを設定してください。
 
-### 3. iPad側
-Safariで公開URLを開き、PCに表示された12桁の接続コードを入力します。iPadに表示された6桁の確認番号をPC側で入力すると、そのセッションのみ許可されます。画面のタップ、右クリック、ドラッグ、スクロール、キーボード入力を試せます。
+PC: pip install -r requirements-host.txt / python host_gui.py。
 
-## 安全性と制限
+サーバーテスト: python -m unittest discover -s tests -v
 
-- 所有するPCまたは明示的に許可されたPC・ネットワークでのみ使用してください。
-- 接続コードは48ビットの乱数・1回限り・5分有効。PC側の手動承認は40秒以内。セッションは最大30分。
-- PC側で共有停止ボタンまたはCtrl+C（CLI版）、iPad側で切断、接続喪失、iPadで別画面に移動した場合に共有を終了します。
-- 画面・操作信号はWebRTCで暗号化されます。シグナリングサーバーの信頼とHTTPSが必要です。
-- STUNのみを使用します。ネットワークによっては接続できません。TURN中継、無人アクセス、自動起動、音声、ファイル転送、複数モニター切替、UAC/ログイン画面の操作は未対応です。専用アプリのビルド・実機検証はGitHub Actionsの結果と利用環境に依存します。
-- 画面は1台目のモニター、最大1280x720、15fps。日本語入力、Retina座標、OSごとの許可は実機で確認が必要です。
-- 公開環境での本格運用前に、認証、レート制限、監査、セキュリティレビューが必要です。
+Windows / macOSテスト: python -m unittest discover -s tests_host -v
 
-## テスト
-```sh
-python -m pip install -r requirements-server.txt
-python -m unittest discover -s tests -v
-```
-
-## 接続できないとき
-Web版の「サーバー接続テスト」でHTTPSとWebSocketを確認できます。初回は無料サーバーの起動に時間がかかることがあります。HTTP/WSエラーコードを確認してください。管理されている端末やネットワークでは、管理者が許可した接続方法を利用してください。TLS検証やアクセス制限は無効にしないでください。
-
-## 0.2.2 検証項目
-承認待ち・WebRTC設定中もWebSocket受信を継続。切断時は操作を停止し、未表示の映像への入力を防止。接続中止、期限切れ、画面取得失敗、ドラッグ解放を確認する回帰テストを追加。OSの実機操作は別途必要です。
+自動ビルドはGitHub Actions。Renderはmainの更新を検知し、サーバーテストを実行します。

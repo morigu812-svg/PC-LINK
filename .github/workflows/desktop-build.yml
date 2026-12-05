@@ -65,7 +65,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name PC-LINK --collect-all aiortc --collect-all av --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 host_gui.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name PC-LINK --collect-all aiortc --collect-all av --collect-all keyring --hidden-import keyring.backends.Windows --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 host_gui.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process -FilePath (Resolve-Path "dist/PC-LINK.exe") -ArgumentList "--self-test" -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Packaged import test failed: $($p.ExitCode)" }
@@ -75,7 +75,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name PC-LINK --osx-bundle-identifier io.github.morigu812.pc-link --collect-all aiortc --collect-all av --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin host_gui.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name PC-LINK --osx-bundle-identifier io.github.morigu812.pc-link --collect-all aiortc --collect-all av --collect-all keyring --hidden-import keyring.backends.macOS --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin host_gui.py
           ./dist/PC-LINK.app/Contents/MacOS/PC-LINK --self-test
           mkdir -p out
           ditto -c -k --sequesterRsrc --keepParent dist/PC-LINK.app out/PC-LINK-${{ matrix.target }}.zip
@@ -106,4 +106,4 @@ jobs:
         run: |
           cd downloads
           sha256sum PC-LINK-* > SHA256SUMS.txt
-          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" PC-LINK-* SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK Preview ${GITHUB_RUN_NUMBER}" --notes "Experimental Windows/macOS packages. Import smoke tests passed on the build runners; real device remote-control testing is not yet complete. Windows executables are unsigned; macOS applications are ad-hoc signed and not notarized. Only run on computers you own or have explicit permission to operate. Manual host approval is required."
+          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" PC-LINK-* SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK Preview ${GITHUB_RUN_NUMBER}" --notes "Experimental Windows/macOS packages. Import smoke tests passed on the build runners; real device remote-control testing is not yet complete. Windows executables are unsigned; macOS applications are ad-hoc signed and not notarized. Only run on computers you own or have explicit permission to operate. First-time owner authentication is required. The visible PC application automatically waits when launched with saved OS credentials. Closing it stops sharing."

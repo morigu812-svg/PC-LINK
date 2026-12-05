@@ -11,3 +11,5 @@ services:
         value: 0.0.0.0
       - key: PYTHON_VERSION
         value: 3.12.8
+      - key: PC_LINK_PASSWORD
+        sync: false
