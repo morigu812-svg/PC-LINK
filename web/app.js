@@ -1,10 +1,83 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const status=$('status'),video=$('video'),screen=$('screen');
-let ws=null,pc=null,dc=null,generation=0,mode='tap',pointer=null,mods=new Set(),lastMove=0,timeout=null,offerSent=false;
+let ws=null,pc=null,dc=null,motionDc=null,generation=0,mode='tap',pointer=null,mods=new Set(),lastMove=0,timeout=null,offerSent=false;
 let busy=false,videoReady=false,channelReady=false,ready=false;
 let activeTransport='websocket',pollId=null,pollAbort=null;
 const transportSelector=$('transport');
+const qualitySelector=$('quality');
+let motionSupported=false,qualitySupported=false,qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
+try{
+  const pref=localStorage.getItem('pc-link-quality');
+  if(['auto','smooth','balanced','detail'].includes(pref))qualitySelector.value=pref;
+}catch{}
+function applyQuality(profile){
+  if(!qualitySupported||dc?.readyState!=='open')return;
+  if(!['smooth','balanced','detail'].includes(profile))return;
+  if(dc.bufferedAmount>4096)return;
+  try{dc.send(JSON.stringify({type:'quality',profile}));qualityProfile=profile;}catch{}
+}
+function setQuality(){
+  poorSamples=goodSamples=0;
+  applyQuality(qualitySelector.value==='auto'?'balanced':qualitySelector.value);
+}
+qualitySelector.addEventListener('change',()=>{
+  try{localStorage.setItem('pc-link-quality',qualitySelector.value);}catch{}
+  setQuality();
+});
+function clearMotion(){
+  if(moveRaf)cancelAnimationFrame(moveRaf);
+  moveRaf=0;pendingMove=null;
+}
+function updateStats(g){
+  if(!current(g)||!pc||statsBusy)return;
+  const conn=pc;statsBusy=true;
+  (async()=>{
+    try{
+      const report=await conn.getStats();
+      if(!current(g)||pc!==conn)return;
+      let inbound=null,pair=null,transport=null;
+      report.forEach(r=>{
+        if(r.type==='inbound-rtp'&&(r.kind==='video'||r.mediaType==='video'))inbound=r;
+        if(r.type==='transport'&&r.selectedCandidatePairId)transport=r;
+        if(r.type==='candidate-pair'&&r.state==='succeeded'&&(r.selected||r.nominated))pair=r;
+      });
+      if(transport)pair=report.get(transport.selectedCandidatePairId)||pair;
+      const width=video.videoWidth,height=video.videoHeight;
+      const parts=[];
+      if(width&&height)parts.push(width+'×'+height);
+      const rtt=pair?.currentRoundTripTime;
+      if(Number.isFinite(rtt)&&rtt>=0)parts.push('RTT '+Math.round(rtt*1000)+' ms');
+      let fps=inbound?.framesPerSecond,loss=null,buffer=null,rate=null;
+      if(inbound&&statsPrevious?.id===inbound.id){
+        const elapsed=(inbound.timestamp-statsPrevious.timestamp)/1000;
+        const frames=inbound.framesDecoded-statsPrevious.framesDecoded;
+        const received=inbound.packetsReceived-statsPrevious.packetsReceived;
+        const lost=Math.max(0,inbound.packetsLost-statsPrevious.packetsLost);
+        const emitted=inbound.jitterBufferEmittedCount-statsPrevious.jitterBufferEmittedCount;
+        if(elapsed>0){
+          if(!Number.isFinite(fps)&&Number.isFinite(frames)&&frames>=0)fps=frames/elapsed;
+          if(Number.isFinite(received)&&received>0&&Number.isFinite(lost))loss=lost/(received+lost);
+          if(emitted>0)buffer=(inbound.jitterBufferDelay-statsPrevious.jitterBufferDelay)/emitted;
+          const bytes=inbound.bytesReceived-statsPrevious.bytesReceived;
+          if(Number.isFinite(bytes)&&bytes>=0)rate=bytes*8/elapsed/1e6;
+        }
+      }
+      statsPrevious=inbound;
+      if(Number.isFinite(fps))parts.push(Math.round(fps)+' fps');
+      if(Number.isFinite(rate))parts.push(rate.toFixed(1)+' Mbps');
+      $('streamStats').textContent=parts.join(' · ')||'映像を計測中…';
+      if(qualitySelector.value==='auto'&&qualitySupported&&ready&&videoReady){
+        const known=Number.isFinite(loss)||Number.isFinite(buffer);
+        const poor=(Number.isFinite(loss)&&loss>.05)||(Number.isFinite(buffer)&&buffer>.18);
+        const good=known&&!poor&&(!Number.isFinite(loss)||loss<.015)&&(!Number.isFinite(buffer)||buffer<.09);
+        poorSamples=poor?poorSamples+1:0;goodSamples=good?goodSamples+1:0;
+        if(qualityProfile==='balanced'&&poorSamples>=2){applyQuality('smooth');poorSamples=goodSamples=0;}
+        else if(qualityProfile==='smooth'&&goodSamples>=6){applyQuality('balanced');poorSamples=goodSamples=0;}
+      }
+    }catch{}finally{if(current(g))statsBusy=false;}
+  })();
+}
 try{if(localStorage.getItem('pc-link-transport')==='https')transportSelector.value='https';}catch{}
 const transportLabel=()=>activeTransport==='https'?'HTTPS':'WebSocket';
 let authenticated=false,configured=false,autoWanted=true,retryTimer=null,retryDelay=2,initializing=false,authGeneration=0,authBusy=false,stallTimer=null;
@@ -55,10 +128,26 @@ function leavePoll(id){
 }
 function send(d){
   if(dc?.readyState!=='open'||(!videoReady&&d.type!=='release'&&d.type!=='up'))return false;
-  if(dc.bufferedAmount>65536&&d.type!=='release'&&d.type!=='up')return false;
+  const critical=['up','release'].includes(d.type);
+  if(!critical&&dc.bufferedAmount>(d.type==='move'?2048:16384))return false;
+  if(['move','click','down','up'].includes(d.type))d={...d,seq:++pointerSeq};
   try{dc.send(JSON.stringify(d));return true;}catch{return false;}
 }
-function release(){if(pointer?.drag)send({type:'release'});pointer=null;}
+function queueMotion(p,fast){
+  pendingMove={p,fast};
+  if(moveRaf)return;
+  moveRaf=requestAnimationFrame(()=>{
+    moveRaf=0;
+    const next=pendingMove;pendingMove=null;
+    if(!next||!videoReady)return;
+    if(next.fast&&motionSupported&&motionDc?.readyState==='open'){
+      if(motionDc.bufferedAmount<=512){
+        try{motionDc.send(JSON.stringify({type:'move',...next.p,seq:++pointerSeq}));}catch{}
+      }
+    }else send({type:'move',...next.p});
+  });
+}
+function release(){clearMotion();if(pointer?.drag)send({type:'release'});pointer=null;}
 function current(g){return g===generation;}
 function markReady(g){
   if(!current(g)||!channelReady||!videoReady)return;
@@ -83,11 +172,14 @@ function finish(message='切断しました。',retry=false){
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);clearTimeout(stallTimer);retryTimer=null;
   release();offerSent=false;setInputEnabled(false);
   videoReady=false;channelReady=false;ready=false;
-  const oldWs=ws,oldPc=pc,oldDc=dc,oldPoll=pollId;ws=pc=dc=null;pollId=null;
+  clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
+  poorSamples=goodSamples=0;qualitySupported=motionSupported=false;qualityProfile='balanced';pointerSeq=0;
+  $('streamStats').textContent='';$('qualityNote').textContent='映像の解像度と速度を選択できます。';
+  const oldWs=ws,oldPc=pc,oldDc=dc,oldMotion=motionDc,oldPoll=pollId;ws=pc=dc=motionDc=null;pollId=null;
   if(pollAbort)pollAbort.abort();pollAbort=null;
   leavePoll(oldPoll);
   if(oldWs?.readyState===WebSocket.OPEN){try{oldWs.send(JSON.stringify({type:'leave'}));}catch{}}
-  try{oldWs?.close();}catch{}try{oldDc?.close();}catch{}try{oldPc?.close();}catch{}
+  try{oldWs?.close();}catch{}try{oldMotion?.close();}catch{}try{oldDc?.close();}catch{}try{oldPc?.close();}catch{}
   video.srcObject=null;screen.classList.remove('expanded');
   if(document.fullscreenElement)Promise.resolve(document.exitFullscreen?.()).catch(()=>{});
   $('workspace').hidden=true;$('pair').hidden=false;
@@ -108,14 +200,37 @@ function ensureGathered(conn){
 async function startRtc(g){
   const config=await api('/config',{},20000);if(!current(g))return;
   const conn=new RTCPeerConnection({iceServers:config.iceServers});pc=conn;
-  conn.addTransceiver('video',{direction:'recvonly'});
+  const transceiver=conn.addTransceiver('video',{direction:'recvonly'});
+  // Prefer H.264 where advertised; preserve the remaining negotiated codecs.
+  try{
+    const codecs=RTCRtpReceiver.getCapabilities('video')?.codecs||[];
+    const preferred=codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264');
+    if(preferred.length&&transceiver.setCodecPreferences)transceiver.setCodecPreferences([...preferred,...codecs.filter(c=>c.mimeType.toLowerCase()!=='video/h264')]);
+  }catch{}
   dc=conn.createDataChannel('control',{ordered:true});
+  // Old hosts safely reject this optional channel. Reliable control still works.
+  try{motionDc=conn.createDataChannel('motion',{ordered:false,maxRetransmits:0});}catch{}
   dc.onopen=()=>{if(current(g)){channelReady=true;markReady(g);}};
+  dc.onmessage=e=>{
+    if(!current(g)||typeof e.data!=='string'||e.data.length>1024)return;
+    try{
+      const data=JSON.parse(e.data);
+      if(data.type==='capabilities'){
+        qualitySupported=Array.isArray(data.quality)&&data.quality.includes('balanced');
+        motionSupported=data.motion===true;
+        $('qualityNote').textContent=qualitySupported?'選択した画質は接続中に変更できます。':'PCアプリを更新すると画質を変更できます。';
+        setQuality();
+      }
+    }catch{}
+  };
+  statsTimer=setInterval(()=>updateStats(g),2000);
   dc.onclose=()=>{if(current(g))finish('操作接続が切断されました。再接続します。',true);};
   dc.onerror=()=>{if(current(g))finish('操作通信でエラーが発生しました。',true);};
   conn.ontrack=e=>{
     if(!current(g))return;
     e.track.addEventListener('ended',()=>{if(current(g))finish('PCの映像が停止しました。',true);},{once:true});
+    // A supported receiver may reduce buffering; never depend on this experimental setting.
+    try{if('jitterBufferTarget' in e.receiver)e.receiver.jitterBufferTarget=50;}catch{}
     video.srcObject=e.streams[0]||new MediaStream([e.track]);
     video.play().catch(()=>{if(current(g)){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
   };
@@ -276,13 +391,15 @@ screen.addEventListener('pointerdown',e=>{
 screen.addEventListener('pointermove',e=>{
   if(!pointer||pointer.id!==e.pointerId)return;
   if(Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)>7)pointer.moved=true;
-  const now=performance.now();if(now-lastMove<25)return;lastMove=now;
-  if(pointer.drag||(!pointer.right&&mode==='move')){const p=pos(e,true);if(p)send({type:'move',...p});}
+  const now=performance.now();if(now-lastMove<8)return;lastMove=now;
+  if(pointer.drag||(!pointer.right&&mode==='move')){const p=pos(e,true);if(p)queueMotion(p,!pointer.drag);}
   else if(mode==='scroll'){const delta=e.clientY-pointer.lastY;if(Math.abs(delta)>12){send({type:'scroll',dy:Math.max(-5,Math.min(5,Math.round(delta/20)||Math.sign(delta)))});pointer.lastY=e.clientY;}}
 });
 screen.addEventListener('pointerup',e=>{
   if(!pointer||pointer.id!==e.pointerId)return;const p=pos(e,pointer.drag);
+  clearMotion();
   if(pointer.drag){if(p)send({type:'up',...p});send({type:'release'});}
+  else if(p&&!pointer.right&&mode==='move')send({type:'move',...p});
   else if(p&&!pointer.moved&&(pointer.right||mode==='tap'||mode==='right'))send({type:'click',button:pointer.right||mode==='right'?'right':'left',...p});
   pointer=null;
 });

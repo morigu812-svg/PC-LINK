@@ -34,6 +34,63 @@ class InputTests(unittest.TestCase):
         self.control.handle('{"type":"click","button":"left","count":2,"x":0.5,"y":0.5}')
         self.mouse.return_value.click.assert_called_once_with(host.mouse.Button.left,2)
 
+class QualityTests(unittest.TestCase):
+    def test_frame_sizes_preserve_aspect_and_never_upscale(self):
+        self.assertEqual(host.frame_size(3840,2160,1920,1080),(1920,1080))
+        self.assertEqual(host.frame_size(1920,1080,1280,720),(1280,720))
+        self.assertEqual(host.frame_size(800,600,1920,1080),(800,600))
+        self.assertEqual(host.frame_size(1920,1200,1920,1080),(1728,1080))
+
+class CaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_capture_worker_affinity_and_quality(self):
+        import threading
+        import numpy as np
+        calls=[]
+        class FakeCapture:
+            monitors=[{}, {'left':0,'top':0,'width':1920,'height':1080}]
+            def __init__(self):calls.append(('open',threading.get_ident()))
+            def grab(self, monitor):
+                calls.append(('grab',threading.get_ident()))
+                return np.zeros((1080,1920,4),dtype=np.uint8)
+            def close(self):calls.append(('close',threading.get_ident()))
+        with patch.object(host.mss,'mss',side_effect=FakeCapture):
+            track=host.DesktopTrack()
+            try:
+                await track.prepare()
+                first=await track.recv()
+                self.assertEqual((first.width,first.height),(1920,1080))
+                self.assertTrue(track.set_profile('smooth'))
+                self.assertFalse(track.set_profile('bad'))
+                second=await track.recv()
+                self.assertEqual((second.width,second.height),(1280,720))
+                self.assertGreater(second.pts,first.pts)
+            finally:
+                track.stop()
+                for _ in range(100):
+                    if any(k=='close' for k,t in calls):break
+                    await asyncio.sleep(.01)
+        self.assertEqual([k for k,t in calls],['open','grab','grab','close'])
+        self.assertEqual(len({t for k,t in calls}),1)
+        self.assertNotEqual(calls[0][1],threading.get_ident())
+
+class MotionTests(InputTests):
+    def test_stale_motion_and_drag_are_ignored(self):
+        self.control.handle('{"type":"move","x":0.5,"y":0.5,"seq":5}',motion=True)
+        initial=self.mouse.return_value.position
+        self.control.handle('{"type":"move","x":0.1,"y":0.1,"seq":4}',motion=True)
+        self.assertEqual(self.mouse.return_value.position,initial)
+        self.control.handle('{"type":"down","x":0.2,"y":0.2,"seq":6}')
+        initial=self.mouse.return_value.position
+        self.control.handle('{"type":"move","x":0.9,"y":0.9,"seq":7}',motion=True)
+        self.assertEqual(self.mouse.return_value.position,initial)
+        self.control.handle('{"type":"up","x":0.3,"y":0.3,"seq":8}')
+        self.assertFalse(self.control.held)
+    def test_motion_cannot_click_or_type(self):
+        self.control.handle('{"type":"click","button":"left","x":0.5,"y":0.5,"seq":1}',motion=True)
+        self.control.handle('{"type":"text","text":"test","seq":2}',motion=True)
+        self.mouse.return_value.click.assert_not_called()
+        self.keyboard.return_value.type.assert_not_called()
+
 class WebRTCLoopback(unittest.IsolatedAsyncioTestCase):
     async def test_video_and_datachannel(self):
         # Local synthetic video and data; no real desktop, no external STUN.

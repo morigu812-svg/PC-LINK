@@ -9,6 +9,13 @@ import host
 PASSWORD='integration-test-only-password-1234'
 
 class SyntheticTrack(VideoStreamTrack):
+    async def prepare(self):
+        pass
+
+    def set_profile(self, profile):
+        self.profile=profile
+        return True
+
     def __init__(self, *args, **kwargs):
         super().__init__()
         self.monitor={'left':0,'top':0,'width':640,'height':480}
@@ -33,6 +40,18 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
             workers.append(asyncio.create_task(read()))
         viewer.addTransceiver('video',direction='recvonly')
         channel=viewer.createDataChannel('control')
+        motion=viewer.createDataChannel('motion',ordered=False,maxRetransmits=0)
+        motion_open=asyncio.Event()
+        capabilities=asyncio.Event()
+        @motion.on('open')
+        def on_motion_open():
+            motion_open.set()
+        @channel.on('message')
+        def on_capability(value):
+            import json
+            data=json.loads(value)
+            if data.get('type')=='capabilities' and data.get('motion'):
+                capabilities.set()
         @channel.on('open')
         def on_open():
             opened.set()
@@ -54,13 +73,22 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     answer=await ws.receive_json(timeout=15)
                     self.assertEqual(answer['type'],'answer')
                     await viewer.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type='answer'))
-                    await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait()),20)
+                    await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait(),motion_open.wait(),capabilities.wait()),20)
                     channel.send('{"type":"move","x":0.5,"y":0.5}')
                     for _ in range(50):
                         if control.return_value.handle.called:
                             break
                         await asyncio.sleep(.05)
                     control.return_value.handle.assert_called_once()
+                    motion.send('{"type":"move","x":0.3,"y":0.3,"seq":2}')
+                    for _ in range(50):
+                        if control.return_value.handle.call_count>=2:
+                            break
+                        await asyncio.sleep(.05)
+                    control.return_value.handle.assert_any_call('{"type":"move","x":0.3,"y":0.3,"seq":2}',motion=True)
+                    channel.send('{"type":"quality","profile":"smooth"}')
+                    await asyncio.sleep(.2)
+                    self.assertEqual(capture.call_count,1)
                     await ws.send_json({'type':'leave'})
                     await asyncio.wait_for(task,10)
                     control.return_value.stop.assert_called()

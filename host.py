@@ -12,16 +12,20 @@ import threading
 import time
 from urllib.parse import urlsplit
 from fractions import Fraction
+from concurrent.futures import ThreadPoolExecutor
+from collections import deque
 
 import aiohttp
 import av
 import mss
 import numpy as np
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+from aiortc.mediastreams import MediaStreamError
 from pynput import keyboard, mouse
 from signaling import receive_messages
 
 STUN = 'stun:stun.l.google.com:19302'
+PROFILES = {'smooth': (1280, 720, 30), 'balanced': (1920, 1080, 30), 'detail': (1920, 1080, 20)}
 KEYS = {'Enter': 'enter', 'Backspace': 'backspace', 'Tab': 'tab', 'Escape': 'esc',
         'ArrowUp': 'up', 'ArrowDown': 'down', 'ArrowLeft': 'left', 'ArrowRight': 'right',
         'Delete': 'delete', 'Home': 'home', 'End': 'end', 'PageUp': 'page_up', 'PageDown': 'page_down', ' ': 'space'}
@@ -42,47 +46,92 @@ def normalized(v):
         raise ValueError('invalid coordinate')
     return v
 
+def frame_size(width, height, max_width, max_height):
+    ratio = min(1, max_width / width, max_height / height)
+    return max(2, int(width * ratio) // 2 * 2), max(2, int(height * ratio) // 2 * 2)
+
 class DesktopTrack(VideoStreamTrack):
-    def __init__(self, fps=15, on_error=None):
+    """Demand-driven capture: one fresh frame at a time, off the network loop."""
+    def __init__(self, on_error=None):
         super().__init__()
-        self.capture = mss.mss()
+        self.capture = None
+        self.monitor = None
         self.on_error = on_error
         self.capture_closed = False
-        try:
-            if len(self.capture.monitors) < 2:
-                raise RuntimeError('操作できるディスプレイがありません [DISPLAY]')
-            self.monitor = dict(self.capture.monitors[1])
-        except Exception:
-            self.stop()
-            raise
-        self.interval = 1 / fps
-        self.next_frame = time.monotonic()
-        self.started = self.next_frame
+        self.profile = 'balanced'
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pc-link-capture')
+        self.started = time.monotonic()
+        self.next_frame = self.started
+        self.last_pts = -1
+
+    def _open(self):
+        self.capture = mss.mss()
+        if len(self.capture.monitors) < 2:
+            raise RuntimeError('操作できるディスプレイがありません [DISPLAY]')
+        return dict(self.capture.monitors[1])
+
+    async def prepare(self):
+        if self.capture_closed:
+            raise MediaStreamError
+        self.monitor = await asyncio.get_running_loop().run_in_executor(self.executor, self._open)
+
+    def set_profile(self, profile):
+        if profile not in PROFILES:
+            return False
+        if profile != self.profile:
+            self.profile = profile
+            self.next_frame = time.monotonic()
+        return True
+
+    def _capture_frame(self, profile):
+        # mss must be opened, used and closed on the same worker thread.
+        max_w, max_h, _ = PROFILES[profile]
+        shot = self.capture.grab(self.monitor)
+        frame = av.VideoFrame.from_ndarray(np.asarray(shot), format='bgra')
+        w, h = frame_size(frame.width, frame.height, max_w, max_h)
+        return frame.reformat(width=w, height=h, format='yuv420p')
+
     async def recv(self):
-        await asyncio.sleep(max(0, self.next_frame-time.monotonic()))
-        self.next_frame = max(self.next_frame + self.interval, time.monotonic())
-        pts, base = round((time.monotonic()-self.started)*90000), Fraction(1, 90000)
+        if self.readyState != 'live' or self.monitor is None:
+            raise MediaStreamError
+        _, _, fps = PROFILES[self.profile]
+        await asyncio.sleep(max(0, self.next_frame - time.monotonic()))
+        if self.readyState != 'live':
+            raise MediaStreamError
+        now = time.monotonic()
+        # Do not enqueue catch-up frames when the encoder/network is busy.
+        self.next_frame = now + 1 / fps
         try:
+            frame = await asyncio.get_running_loop().run_in_executor(
+                self.executor, self._capture_frame, self.profile)
             if self.readyState != 'live':
-                raise RuntimeError('capture stopped')
-            frame = av.VideoFrame.from_ndarray(np.asarray(self.capture.grab(self.monitor)), format='bgra')
-            ratio = min(1, 1280 / frame.width, 720 / frame.height)
-            frame = frame.reformat(width=max(2, int(frame.width*ratio)//2*2), height=max(2, int(frame.height*ratio)//2*2), format='yuv420p')
-            frame.pts, frame.time_base = pts, base
+                raise MediaStreamError
+            pts = max(self.last_pts + 1, round((time.monotonic() - self.started) * 90000))
+            self.last_pts = pts
+            frame.pts, frame.time_base = pts, Fraction(1, 90000)
             return frame
+        except asyncio.CancelledError:
+            raise
         except Exception:
             if self.readyState == 'live' and self.on_error:
                 self.on_error()
             self.stop()
             raise
+
+    def _close_capture(self):
+        if self.capture is not None:
+            try:
+                self.capture.close()
+            finally:
+                self.capture = None
+
     def stop(self):
         super().stop()
         if not self.capture_closed:
             self.capture_closed = True
-            try:
-                self.capture.close()
-            except Exception:
-                pass
+            self.executor.submit(self._close_capture)
+            self.executor.shutdown(wait=False)
+
 
 class Control:
     def __init__(self, bounds):
@@ -91,7 +140,8 @@ class Control:
         self.keyboard = keyboard.Controller()
         self.held = False
         self.last_drag = 0.0
-        self.times = []
+        self.times = deque()
+        self.last_pointer_seq = -1
         self.closed = False
     def release(self):
         if self.held:
@@ -110,7 +160,7 @@ class Control:
         b = self.bounds
         x, y = normalized(data.get('x')), normalized(data.get('y'))
         self.mouse.position = (b['left'] + round(x*(b['width']-1)), b['top'] + round(y*(b['height']-1)))
-    def handle(self, message):
+    def handle(self, message, *, motion=False):
         if self.closed or not isinstance(message, str) or len(message) > 8192:
             return
         try:
@@ -118,16 +168,24 @@ class Control:
             if not isinstance(d, dict):
                 return
             kind = d.get('type')
+            seq = d.get('seq')
+            if motion:
+                # Only non-drag pointer motion may use unordered, lossy delivery.
+                if kind != 'move' or self.held or type(seq) is not int or not 0 <= seq < 2**53 or seq <= self.last_pointer_seq:
+                    return
             if kind == 'release':
                 self.release()
                 return
             now = time.monotonic()
-            self.times = [t for t in self.times if now-t < 1]
+            while self.times and now - self.times[0] >= 1:
+                self.times.popleft()
             if kind != 'up':
                 if len(self.times) >= 100:
                     return
                 self.times.append(now)
             if kind in ('move', 'click', 'down', 'up'):
+                if type(seq) is int and 0 <= seq < 2**53:
+                    self.last_pointer_seq = max(self.last_pointer_seq, seq)
                 if kind == 'up':
                     try:
                         self.position(d)
@@ -251,19 +309,45 @@ async def run(url, password, *, notify=console_event):
                             pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(urls=STUN)]))
                             try:
                                 track = DesktopTrack(on_error=capture_failed)
+                                await track.prepare()
                                 control = Control(track.monitor)
                             except Exception as exc:
                                 raise RuntimeError(f'画面収録または操作権限を確認してください [CAPTURE-INIT]: {type(exc).__name__}') from exc
-                            channel_accepted = False
+                            channels = {}
                             @pc.on('datachannel')
                             def channel(ch):
-                                nonlocal channel_accepted
-                                if ch.label != 'control' or channel_accepted or stop.is_set():
+                                if ch.label not in ('control', 'motion') or ch.label in channels or stop.is_set():
                                     ch.close()
                                     return
-                                channel_accepted = True
+                                channels[ch.label] = ch
+                                if ch.label == 'motion':
+                                    @ch.on('message')
+                                    def move(value):
+                                        if channels.get('control') is not None and channels['control'].readyState == 'open':
+                                            control.handle(value, motion=True)
+                                    return
+                                def capabilities():
+                                    try:
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True}))
+                                    except Exception:
+                                        pass
+                                @ch.on('open')
+                                def opened():
+                                    capabilities()
+                                if ch.readyState == 'open':
+                                    capabilities()
                                 @ch.on('message')
                                 def message(value):
+                                    if isinstance(value, str) and len(value) <= 256:
+                                        try:
+                                            data = json.loads(value)
+                                        except (ValueError, TypeError):
+                                            data = None
+                                        if isinstance(data, dict) and data.get('type') == 'quality':
+                                            profile = data.get('profile')
+                                            if isinstance(profile, str):
+                                                track.set_profile(profile)
+                                            return
                                     control.handle(value)
                                 @ch.on('close')
                                 def closed():
@@ -348,7 +432,7 @@ async def wait_continuously(url, password, notify=console_event):
         except Exception as exc:
             notify('status', f'通信エラー: {type(exc).__name__}: {exc}')
         if registered:
-            delay = 2
+            delay = 1
         notify('status', f'接続待機に戻ります（{delay}秒後）…')
         await asyncio.sleep(delay)
         delay = min(delay*2, 30)
