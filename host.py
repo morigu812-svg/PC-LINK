@@ -150,8 +150,10 @@ class Control:
             try:
                 self.mouse.release(mouse.Button.left)
             except Exception:
-                pass
+                # Keep the held flag so the watchdog or a fresh gesture can retry.
+                return False
             self.held = False
+        return True
     def stop(self):
         self.closed = True
         self.release()
@@ -173,91 +175,102 @@ class Control:
         x, y = normalized(data.get('x')), normalized(data.get('y'))
         self.mouse.position = (b['left'] + round(x*(b['width']-1)), b['top'] + round(y*(b['height']-1)))
     def handle(self, message, *, motion=False):
-        if self.closed or not isinstance(message, str) or len(message) > 8192:
-            return
+        """Report dispatch results, not a claim that the target OS accepted the input."""
+        if self.closed:
+            return 'closed'
+        if not isinstance(message, str) or len(message) > 8192:
+            return 'invalid'
         try:
             d = json.loads(message)
             if not isinstance(d, dict):
-                return
+                return 'invalid'
             kind = d.get('type')
             seq = d.get('seq')
-            if motion:
-                # Only non-drag pointer motion may use unordered, lossy delivery.
-                if kind != 'move' or self.held or type(seq) is not int or not 0 <= seq < 2**53 or seq <= self.last_pointer_seq:
-                    return
+            if motion and (kind != 'move' or self.held or type(seq) is not int or not 0 <= seq < 2**53 or seq <= self.last_pointer_seq):
+                return 'ignored'
             if kind == 'release':
-                self.release()
-                return
+                return 'ok' if self.release() else 'os-error'
             now = time.monotonic()
             budget = self.motion_times if kind == 'move' else self.times
             while budget and now - budget[0] >= 1:
                 budget.popleft()
             if kind != 'up':
                 if len(budget) >= (120 if kind == 'move' else 100):
-                    return
+                    return 'busy'
                 budget.append(now)
             if kind in ('move', 'click', 'down', 'up'):
+                # Never move to an invalid coordinate or dispatch a malformed click.
+                if kind == 'click' and (d.get('button') not in ('left', 'right') or type(d.get('count',1)) is not int or d.get('count',1) not in (1,2)):
+                    return 'invalid'
                 if type(seq) is int and 0 <= seq < 2**53:
                     self.last_pointer_seq = max(self.last_pointer_seq, seq)
                 if kind == 'up':
                     try:
                         self.position(d)
                     finally:
-                        self.release()
-                    return
+                        released = self.release()
+                    return 'ok' if released else 'os-error'
+                if kind in ('click','down') and self.held:
+                    return 'held'
                 self.position(d)
-                if kind == 'click' and not self.held:
-                    if d.get('button') not in ('left', 'right'):
-                        return
-                    count = d.get('count', 1)
-                    if type(count) is not int or count not in (1, 2):
-                        return
-                    self.mouse.click(mouse.Button.right if d.get('button') == 'right' else mouse.Button.left, count)
-                elif kind == 'down' and not self.held:
-                    self.mouse.press(mouse.Button.left)
+                if kind == 'click':
+                    self.mouse.click(mouse.Button.right if d['button'] == 'right' else mouse.Button.left, d.get('count',1))
+                elif kind == 'down':
+                    # If a platform press raises after partially succeeding, cleanup still runs.
                     self.held = True
                     self.last_drag = now
+                    self.mouse.press(mouse.Button.left)
                 elif kind == 'move' and self.held:
                     self.last_drag = now
-            elif kind == 'scroll':
-                n = d.get('dy')
-                horizontal = d.get('dx', 0)
-                if type(n) is int and type(horizontal) is int and -5 <= n <= 5 and -5 <= horizontal <= 5:
-                    self.mouse.scroll(horizontal, n)
-            elif kind == 'text':
-                text = d.get('text')
-                if isinstance(text, str) and 0 < len(text) <= 500 and all(c.isprintable() or c in '\n\t' for c in text):
-                    self.keyboard.type(text)
-            elif kind == 'key':
-                k = d.get('key')
-                mods = d.get('mods', [])
-                if not isinstance(k, str) or not isinstance(mods, list) or len(mods) > 4 or any(not isinstance(m,str) or m not in MODIFIERS for m in mods):
-                    return
+                return 'ok'
+            if kind == 'scroll':
+                n, horizontal = d.get('dy'), d.get('dx',0)
+                if type(n) is not int or type(horizontal) is not int or not -5 <= n <= 5 or not -5 <= horizontal <= 5:
+                    return 'invalid'
+                self.mouse.scroll(horizontal, n)
+                return 'ok'
+            if kind == 'text':
+                value = d.get('text')
+                if not isinstance(value, str) or not 0 < len(value) <= 500 or not all(c.isprintable() or c in '\n\t' for c in value):
+                    return 'invalid'
+                self.keyboard.type(value)
+                return 'ok'
+            if kind == 'key':
+                k, mods = d.get('key'), d.get('mods',[])
+                if not isinstance(k,str) or not isinstance(mods,list) or len(mods)>4 or any(not isinstance(m,str) or m not in MODIFIERS for m in mods):
+                    return 'invalid'
                 if k in KEYS:
                     key = getattr(keyboard.Key, KEYS[k])
                 elif re.fullmatch(r'F(?:[1-9]|1[0-2])', k):
-                    key = getattr(keyboard.Key, k.lower())
-                elif re.fullmatch(r'[a-zA-Z0-9]', k):
+                    key = getattr(keyboard.Key,k.lower())
+                elif re.fullmatch(r'[a-zA-Z0-9]',k):
                     key = k.lower()
                 else:
-                    return
-                pressed = []
+                    return 'invalid'
+                pressed=[]
+                cleanup_ok=True
                 try:
                     for m in dict.fromkeys(mods):
-                        mk = getattr(keyboard.Key, MODIFIERS[m])
-                        self.keyboard.press(mk)
+                        mk=getattr(keyboard.Key,MODIFIERS[m])
                         pressed.append(mk)
+                        self.keyboard.press(mk)
+                    pressed.append(key)
                     self.keyboard.press(key)
-                    self.keyboard.release(key)
                 finally:
                     for mk in reversed(pressed):
                         try:
                             self.keyboard.release(mk)
                         except Exception:
-                            pass
-        except Exception:
-            # Malformed input or denied OS permission must not leave a button held.
+                            cleanup_ok=False
+                return 'ok' if cleanup_ok else 'os-error'
+            return 'invalid'
+        except (ValueError, TypeError, AttributeError):
             self.release()
+            return 'invalid'
+        except Exception:
+            self.release()
+            return 'os-error'
+
 
 class HostAuthError(RuntimeError):
     def __init__(self, message, code='AUTH_REQUIRED'):
@@ -343,7 +356,7 @@ async def run(url, password, *, notify=console_event):
                                     return
                                 def capabilities():
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True, 'cursorSync': True, 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None}))
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True, 'cursorSync': True, 'inputAck': True, 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None}))
                                     except Exception:
                                         pass
                                 @ch.on('open')
@@ -376,7 +389,17 @@ async def run(url, password, *, notify=console_event):
                                             if isinstance(profile, str):
                                                 track.set_profile(profile)
                                             return
-                                    control.handle(value)
+                                    result = control.handle(value)
+                                    # Never log coordinates, typed content or credentials.
+                                    try:
+                                        envelope = json.loads(value) if isinstance(value,str) and len(value)<=8192 else None
+                                        ack = envelope.get('ack') if isinstance(envelope,dict) else None
+                                        if type(ack) is int and 0 <= ack < 2**53:
+                                            ch.send(json.dumps({'type':'input-ack','ack':ack,'result':result if result in ('ok','closed','invalid','busy','held','os-error','ignored') else 'invalid'}))
+                                    except (ValueError, TypeError, RuntimeError):
+                                        pass
+                                    except Exception:
+                                        pass
                                 @ch.on('close')
                                 def closed():
                                     control.stop()

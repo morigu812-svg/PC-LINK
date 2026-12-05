@@ -33,6 +33,27 @@ class InputTests(unittest.TestCase):
             self.control.handle('{"type":"move","x":0.2,"y":0.2}')
         self.control.handle('{"type":"click","button":"left","x":0.5,"y":0.5}')
         self.mouse.return_value.click.assert_called_once_with(host.mouse.Button.left,1)
+    def test_input_dispatch_result_and_os_error(self):
+        self.assertEqual(self.control.handle('{"type":"click","button":"left","x":0.5,"y":0.5}'),'ok')
+        self.mouse.return_value.click.side_effect=OSError('denied')
+        self.assertEqual(self.control.handle('{"type":"click","button":"left","x":0.5,"y":0.5}'),'os-error')
+        self.mouse.return_value.click.side_effect=None
+        self.assertEqual(self.control.handle('{"type":"click","button":"left","x":0.5,"y":0.5}'),'ok')
+    def test_failed_release_can_be_retried(self):
+        self.assertEqual(self.control.handle('{"type":"down","x":0.5,"y":0.5}'),'ok')
+        self.mouse.return_value.release.side_effect=OSError('denied')
+        self.assertEqual(self.control.handle('{"type":"release"}'),'os-error')
+        self.assertTrue(self.control.held)
+        self.assertEqual(self.control.handle('{"type":"click","button":"left","x":0.5,"y":0.5}'),'held')
+        self.mouse.return_value.release.side_effect=None
+        self.assertEqual(self.control.handle('{"type":"release"}'),'ok')
+        self.assertFalse(self.control.held)
+    def test_new_control_after_disconnect(self):
+        self.control.handle('{"type":"down","x":0.5,"y":0.5}')
+        self.control.stop()
+        self.assertEqual(self.control.handle('{"type":"move","x":0.5,"y":0.5}'),'closed')
+        next_control=host.Control({'left':0,'top':0,'width':100,'height':100})
+        self.assertEqual(next_control.handle('{"type":"click","button":"left","x":0.5,"y":0.5}'),'ok')
     def test_cursor_snapshot(self):
         self.mouse.return_value.position=(50,25)
         point=self.control.cursor_snapshot()

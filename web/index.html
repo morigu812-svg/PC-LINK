@@ -10,7 +10,7 @@
 <script src="/assets/app.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.5.3</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.5.4</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
 <main>
 <section id="pair" class="pair">
 <div class="intro"><div class="eyebrow">PERSONAL REMOTE ACCESS</div><h1>あなたのPCを、<br>手元から。</h1><p>本人認証後、PCアプリが待機中なら自動的に接続します。接続コードは不要です。</p><p><a href="https://github.com/morigu812-svg/PC-LINK/releases" target="_blank" rel="noopener noreferrer">PC専用アプリ</a> · <a href="https://github.com/morigu812-svg/PC-LINK#初回設定" target="_blank" rel="noopener noreferrer">初回設定</a></p></div>
@@ -34,6 +34,8 @@
     <button id="sizeLarger" type="button" aria-label="画面を拡大">＋</button>
     <output id="displaySizeValue" for="displaySize">自動</output>
     <button id="sizeAuto" type="button" aria-pressed="true">自動</button>
+    <button id="recoverInput" type="button">操作を復旧</button>
+    <small id="inputStatus" class="input-status" role="status" aria-live="polite">操作通信を準備しています…</small>
     <button id="togglePadFull" class="pad-full-toggle" type="button" aria-controls="dedicatedPad" aria-expanded="true">パッドを隠す</button>
     <button id="exitFull" class="exitFull" type="button">全画面を終了</button>
   </div>
@@ -51,7 +53,7 @@
 </section>
 </div>
 <div class="toolbar" aria-label="操作モード">
-<button id="togglePad" type="button" aria-controls="dedicatedPad" aria-expanded="true">パッドを隠す</button><button data-mode="trackpad" aria-pressed="false">映像上パッド</button><button data-mode="tap" aria-pressed="true">直接タッチ</button><button data-mode="right" aria-pressed="false">右クリック</button><button data-mode="drag" aria-pressed="false">ドラッグ</button><button data-mode="move" aria-pressed="false">マウス移動</button><button data-mode="scroll" aria-pressed="false">スクロール</button><button id="recoverInput" type="button">操作を復旧</button><button id="fullscreen">全画面</button>
+<button id="togglePad" type="button" aria-controls="dedicatedPad" aria-expanded="true">パッドを隠す</button><button data-mode="trackpad" aria-pressed="false">映像上パッド</button><button data-mode="tap" aria-pressed="true">直接タッチ</button><button data-mode="right" aria-pressed="false">右クリック</button><button data-mode="drag" aria-pressed="false">ドラッグ</button><button data-mode="move" aria-pressed="false">マウス移動</button><button data-mode="scroll" aria-pressed="false">スクロール</button><button id="fullscreen">全画面</button>
 </div>
 <div id="trackpadSettings" class="trackpad-settings" hidden><label for="sensitivity">カーソル感度 <span id="sensitivityValue">1.5×</span></label><input id="sensitivity" type="range" min="0.5" max="3" step="0.1" value="1.5"><small>タップ：左クリック · 2本指タップ：右クリック · 2本指スワイプ：スクロール · 長押しして移動：ドラッグ</small></div>
 <div class="keyboard panel"><div class="keyrow"><button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-key="Backspace">⌫</button><button data-key="ArrowUp">↑</button><button data-key="ArrowLeft">←</button><button data-key="ArrowDown">↓</button><button data-key="ArrowRight">→</button><button data-key="Enter">Enter</button></div><div class="keyrow"><button data-mod="Ctrl" aria-pressed="false">Ctrl</button><button data-mod="Alt" aria-pressed="false">Alt / ⌥</button><button data-mod="Shift" aria-pressed="false">Shift</button><button data-mod="Meta" aria-pressed="false">⌘ / Win</button><button data-key="a">A</button><button data-key="c">C</button><button data-key="v">V</button><button data-key="z">Z</button><button data-key="s">S</button></div><form id="textForm" class="textForm"><input id="text" placeholder="PCに文字を入力" maxlength="500" autocomplete="off"><button type="submit" class="primary">入力</button></form><small>日本語入力はPC側のOS・入力環境によって異なります。</small></div>

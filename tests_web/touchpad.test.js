@@ -166,7 +166,30 @@ test('letterbox margins do not send clicks when fullscreen is scaled',()=>{
 });
 test('portrait frames fit without stretching',()=>{
   const r=TouchpadGesture.fitVideoRect({left:10,top:20,width:500,height:500},1080,1920);
-  assert.equal(r.h,500);assert.equal(r.w,281.25);
-  assert.deepEqual(TouchpadGesture.videoPoint(r,260,270),{x:.5,y:.5});
+  assert(Math.abs(r.h-500)<1e-9);assert(Math.abs(r.w-281.25)<1e-9);
+  const point=TouchpadGesture.videoPoint(r,260,270);assert(Math.abs(point.x-.5)<1e-9);assert(Math.abs(point.y-.5)<1e-9);
   assert.equal(TouchpadGesture.fitVideoRect({left:0,top:0,width:0,height:100},1920,1080),null);
+});
+
+test('input receipts time out only for unacknowledged commands',()=>{
+  const r=new TouchpadGesture.InputReceipts();
+  const id=r.reserve('click',0);
+  assert.equal(r.overdue(6499),false);
+  assert.equal(r.overdue(6500),true);
+  assert.equal(r.reply(id).kind,'click');
+  assert.equal(r.overdue(9000),false);
+});
+test('move receipt sampling and cancellation are bounded',()=>{
+  const r=new TouchpadGesture.InputReceipts();
+  const id=r.reserve('move',0);
+  assert.equal(r.reserve('move',10),null);
+  assert.notEqual(r.reserve('move',350),null);
+  r.remove(id);r.reset();
+  assert.equal(r.pending.size,0);assert.equal(r.overdue(10000),false);
+});
+test('receipts cannot accumulate without bound',()=>{
+  const r=new TouchpadGesture.InputReceipts();
+  for(let i=0;i<128;i++)assert.notEqual(r.reserve('click',i),null);
+  assert.equal(r.reserve('click',129),null);
+  assert.equal(r.pending.size,128);
 });

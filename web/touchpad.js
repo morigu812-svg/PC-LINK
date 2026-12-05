@@ -128,7 +128,7 @@
     if(!rect||![rect.left,rect.top,rect.width,rect.height,videoWidth,videoHeight].every(Number.isFinite)
       ||rect.width<=0||rect.height<=0||videoWidth<=0||videoHeight<=0)return null;
     const scale=Math.min(rect.width/videoWidth,rect.height/videoHeight);
-    const w=videoWidth*scale,h=videoHeight*scale;
+    const w=Math.min(rect.width,videoWidth*scale),h=Math.min(rect.height,videoHeight*scale);
     return {left:rect.left+(rect.width-w)/2,top:rect.top+(rect.height-h)/2,w,h};
   }
   function videoPoint(rect,x,y,clamp=false){
@@ -145,6 +145,28 @@
   TouchpadGesture.videoPoint=videoPoint;
   TouchpadGesture.displaySize=displaySize;
   TouchpadGesture.TouchContacts=TouchContacts;
+  class InputReceipts {
+    constructor(){this.reset();}
+    reset(){this.pending=new Map();this.next=0;this.lastMove=-Infinity;}
+    reserve(kind,now){
+      if(this.pending.size>=128)return null;
+      if(kind==='move'){
+        if(now-this.lastMove<350)return null;
+        this.lastMove=now;
+      }
+      const id=++this.next;
+      this.pending.set(id,{kind,at:now});
+      return id;
+    }
+    remove(id){this.pending.delete(id);}
+    reply(id){
+      const info=this.pending.get(id);
+      this.pending.delete(id);
+      return info||null;
+    }
+    overdue(now){return [...this.pending.values()].some(v=>now-v.at>=6500);}
+  }
+  TouchpadGesture.InputReceipts=InputReceipts;
   TouchpadGesture.InputHealth=InputHealth;
   if(typeof module!=='undefined'&&module.exports)module.exports=TouchpadGesture;
   else root.TouchpadGesture=TouchpadGesture;

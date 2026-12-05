@@ -56,6 +56,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         motion_open=asyncio.Event()
         capabilities=asyncio.Event()
         cursor_reply=asyncio.Event()
+        input_reply=asyncio.Event()
         audio_enabled=asyncio.Event()
         audio_disabled=asyncio.Event()
         @motion.on('open')
@@ -67,6 +68,8 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
             data=json.loads(value)
             if data.get('type')=='capabilities' and data.get('motion') and data.get('cursorSync') and data.get('cursor')=={'x':0.4,'y':0.6}:
                 capabilities.set()
+            if data.get('type')=='input-ack' and data.get('ack')==99 and data.get('result')=='ok':
+                input_reply.set()
             if data.get('type')=='audio-state':
                 if data.get('state')=='on':audio_enabled.set()
                 if data.get('state')=='off':audio_disabled.set()
@@ -79,6 +82,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
             origin=str(client.make_url('/')).rstrip('/')
             with patch.object(host,'audio_supported',return_value=True), patch.object(host,'SystemAudioTrack',side_effect=SyntheticAudioTrack) as audio, patch.object(host,'DesktopTrack',side_effect=SyntheticTrack) as capture, patch.object(host,'Control') as control, patch.object(host,'RTCPeerConnection',side_effect=lambda *a,**k:RTCPeerConnection(RTCConfiguration(iceServers=[]))):
                 control.return_value.cursor_snapshot.return_value={'x':0.4,'y':0.6}
+                control.return_value.handle.return_value='ok'
                 task=asyncio.create_task(host.run(origin,PASSWORD,notify=notify))
                 try:
                     await asyncio.wait_for(waiting.wait(),5)
@@ -103,7 +107,8 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(audio_disabled.wait(),5)
                     channel.send('{"type":"cursor","request":42}')
                     await asyncio.wait_for(cursor_reply.wait(),5)
-                    channel.send('{"type":"move","x":0.5,"y":0.5}')
+                    channel.send('{"type":"move","x":0.5,"y":0.5,"ack":99}')
+                    await asyncio.wait_for(input_reply.wait(),5)
                     for _ in range(50):
                         if control.return_value.handle.called:
                             break

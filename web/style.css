@@ -65,3 +65,5 @@ button:disabled{opacity:.45;cursor:default}#refreshStatus{margin:0 6px 6px 0}
 .remote-surface:fullscreen .display-size-bar,.remote-surface.expanded .display-size-bar{padding:5px 8px}
 .remote-surface:fullscreen .display-size-bar .exitFull,.remote-surface.expanded .display-size-bar .exitFull,.remote-surface:fullscreen .display-size-bar .pad-full-toggle,.remote-surface.expanded .display-size-bar .pad-full-toggle{display:block}
 @media(max-width:420px){.display-size-bar label{flex-basis:100%}.display-size-bar input[type=range]{max-width:none}}
+
+.input-status{flex:1 1 100%;font-size:11px;line-height:1.4}.input-status.input-warning{color:#f5cb83}
