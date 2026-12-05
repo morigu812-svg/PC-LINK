@@ -3,3 +3,5 @@
 .playVideo{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:12;background:var(--accent);color:white}
 
 .header-actions{display:flex;align-items:center;gap:8px}.header-actions button{font-size:12px;padding:6px 9px;min-height:36px}#loginButton{margin-top:12px;width:100%}
+
+button:disabled{opacity:.45;cursor:default}#refreshStatus{margin:0 6px 6px 0}

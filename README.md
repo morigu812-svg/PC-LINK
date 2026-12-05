@@ -1,6 +1,6 @@
 # PC-LINK
 
-自分の Windows / Mac を iPad の Safari などから操作する個人用リモートデスクトップ（Preview 0.3）。
+自分の Windows / Mac を iPad の Safari などから操作する個人用リモートデスクトップ（Preview 0.3.1）。
 
 公開URL: https://pc-link-remote.onrender.com
 
@@ -29,3 +29,6 @@ PC: pip install -r requirements-host.txt / python host_gui.py。
 Windows / macOSテスト: python -m unittest discover -s tests_host -v
 
 自動ビルドはGitHub Actions。Renderはmainの更新を検知し、サーバーテストを実行します。
+
+## 0.3.1
+古いアプリへの更新案内、初回設定と認証Cookieの確認、接続状態の再確認、映像停止中の入力停止、Windows/Macホストのタイムアウトとエラー処理、再接続の競合を修正。専用アプリの実機検証は別途必要です。

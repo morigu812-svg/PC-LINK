@@ -13,6 +13,7 @@ from aiohttp import web, WSMsgType
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger('pc_link')
+VERSION = '0.3.1'
 COOKIE = 'pc_link_session'
 COOKIE_TTL = 30 * 86400
 SESSION_TTL = 1800
@@ -70,7 +71,7 @@ class Room:
         self.host = host
         self.viewer = None
         self.token = None
-        self.phase = 'waiting'
+        self.phase = 'registering'
         self.started = None
         self.ended = False
 
@@ -90,7 +91,7 @@ def error(code, message, status=400):
 async def auth_status(request):
     s = request.app['state']
     authenticated = s.valid(request.cookies.get(COOKIE))
-    return web.json_response({'configured': s.configured, 'authenticated': authenticated,
+    return web.json_response({'version': VERSION, 'configured': s.configured, 'authenticated': authenticated,
         'hostWaiting': bool(authenticated and s.room and s.room.phase == 'waiting')})
 
 async def login(request):
@@ -129,8 +130,10 @@ async def send(ws, **data):
     if ws is not None and not ws.closed:
         try:
             await asyncio.wait_for(ws.send_json(data),3)
+            return True
         except (ConnectionError,RuntimeError,asyncio.TimeoutError):
             pass
+    return False
 
 async def close_peer(ws,reason):
     if ws is not None and not ws.closed:
@@ -208,9 +211,15 @@ async def websocket(request):
             await send(ws,type='error',code='NOT_CONFIGURED',message='本人用パスワードを設定してください。')
             return ws
         if kind=='host':
+            if 'password' not in data:
+                await send(ws,type='error',code='UPDATE_REQUIRED',message='古いPCアプリです。Preview 0.3以降を取得してください。')
+                return ws
             failure=s.authenticate('host',data.get('password'))
             if failure:
-                await send(ws,type='error',code=failure,message='PCアプリの認証に失敗しました。')
+                await send(ws,type='error',code=failure,message={
+                    'AUTH_REQUIRED':'PCアプリのパスワードが違います。',
+                    'RATE_LIMIT':'認証回数の上限に達しました。1分後に再試行します。',
+                    'NOT_CONFIGURED':'Renderで本人用パスワードを設定してください。'}[failure])
                 return ws
             if s.room is not None:
                 await send(ws,type='error',code='HOST_BUSY',message='別のPCアプリが待機中です。')
@@ -218,7 +227,11 @@ async def websocket(request):
             room=Room(ws)
             role='host'
             s.room=room
-            await send(ws,type='registered')
+            if not await send(ws,type='registered'):
+                return ws
+            if room.ended or s.room is not room:
+                return ws
+            room.phase='waiting'
             LOG.info('Authenticated host waiting')
         elif kind=='join':
             token=request.cookies.get(COOKIE)
@@ -238,9 +251,10 @@ async def websocket(request):
             room.token=token
             room.phase='approved'
             room.started=time.monotonic()
-            await send(room.host,type='approved')
-            if not room.ended:
-                await send(ws,type='approved')
+            if not await send(room.host,type='approved') or room.ended:
+                return ws
+            if not await send(ws,type='approved'):
+                return ws
         else:
             return ws
         async for msg in ws:
@@ -259,17 +273,19 @@ async def websocket(request):
                 if not isinstance(sdp,str) or not 0<len(sdp)<=100000:
                     break
                 room.phase='offered'
-                await send(room.host,type='offer',sdp=sdp)
+                if not await send(room.host,type='offer',sdp=sdp):
+                    break
             elif kind=='answer' and role=='host' and room.phase=='offered':
                 sdp=data.get('sdp')
                 if not isinstance(sdp,str) or not 0<len(sdp)<=100000:
                     break
                 room.phase='connected'
-                await send(room.viewer,type='answer',sdp=sdp)
+                if not await send(room.viewer,type='answer',sdp=sdp):
+                    break
             else:
                 break
-    except (asyncio.TimeoutError,ValueError,TypeError,ConnectionError,RuntimeError):
-        pass
+    except (asyncio.TimeoutError,ValueError,TypeError,ConnectionError,RuntimeError) as exc:
+        LOG.info('Signaling ended: %s',type(exc).__name__)
     finally:
         if room is not None and role:
             retire(s,room,'相手が切断しました。',exclude=ws)
@@ -303,6 +319,8 @@ async def headers(request,handler):
 def make_app(password=None):
     app=web.Application(middlewares=[headers],client_max_size=131072)
     app['state']=State(os.getenv('PC_LINK_PASSWORD','') if password is None else password)
+    if password is None:
+        LOG.info('PC-LINK %s: owner authentication configured=%s',VERSION,app['state'].configured)
     app.cleanup_ctx.append(lifecycle)
     app.on_shutdown.append(shutdown)
     for path,handler in [('/',page),('/assets/app.js',javascript),('/assets/style.css',stylesheet),('/health',health),('/config',config),('/auth/status',auth_status),('/ws',websocket)]:

@@ -123,9 +123,10 @@ class Control:
                 return
             now = time.monotonic()
             self.times = [t for t in self.times if now-t < 1]
-            if len(self.times) >= 100 and kind != 'up':
-                return
-            self.times.append(now)
+            if kind != 'up':
+                if len(self.times) >= 100:
+                    return
+                self.times.append(now)
             if kind in ('move', 'click', 'down', 'up'):
                 if kind == 'up':
                     try:
@@ -178,13 +179,18 @@ class Control:
                     self.keyboard.release(key)
                 finally:
                     for mk in reversed(pressed):
-                        self.keyboard.release(mk)
+                        try:
+                            self.keyboard.release(mk)
+                        except Exception:
+                            pass
         except Exception:
             # Malformed input or denied OS permission must not leave a button held.
             self.release()
 
 class HostAuthError(RuntimeError):
-    pass
+    def __init__(self, message, code='AUTH_REQUIRED'):
+        super().__init__(message)
+        self.code = code
 
 def console_event(kind, value):
     print(value, flush=True)
@@ -204,10 +210,10 @@ async def run(url, password, *, notify=console_event):
         stop.set()
     try:
         target = url_for(url)
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=95, connect=30)) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, connect=30)) as session:
             notify('status', 'HTTPS接続を確認中…（初回はサーバーの起動を待ちます）')
             try:
-                async with session.get(url.rstrip('/') + '/health', allow_redirects=False) as response:
+                async with session.get(url.strip().rstrip('/') + '/health', allow_redirects=False, timeout=aiohttp.ClientTimeout(total=95, connect=30)) as response:
                     if response.status != 200:
                         raise RuntimeError(f'HTTPS接続に失敗しました [HTTP {response.status}]')
                     if (await response.json()).get('ok') is not True:
@@ -215,7 +221,7 @@ async def run(url, password, *, notify=console_event):
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 raise RuntimeError(f'HTTPS接続に失敗しました [HTTP] {type(exc).__name__}: {exc}') from exc
             notify('status', 'HTTPS成功 · WebSocketに接続しています…')
-            async with session.ws_connect(target, heartbeat=15, max_msg_size=131072) as ws:
+            async with session.ws_connect(target, heartbeat=15, max_msg_size=131072, timeout=aiohttp.ClientWSTimeout(ws_receive=None, ws_close=5)) as ws:
                 await ws.send_json({'type': 'host', 'password': password})
                 first = await ws.receive(timeout=20)
                 if first.type != aiohttp.WSMsgType.TEXT:
@@ -225,8 +231,8 @@ async def run(url, password, *, notify=console_event):
                     raise RuntimeError('不正なサーバー応答です [WS-PROTOCOL]')
                 if registration.get('type') != 'registered':
                     message = registration.get('message', '待機を開始できません [WS-REGISTER]')
-                    if registration.get('code') in ('AUTH_REQUIRED', 'NOT_CONFIGURED', 'RATE_LIMIT'):
-                        raise HostAuthError(message)
+                    if registration.get('code') in ('AUTH_REQUIRED', 'NOT_CONFIGURED', 'RATE_LIMIT', 'UPDATE_REQUIRED'):
+                        raise HostAuthError(message, registration['code'])
                     raise RuntimeError(message)
                 notify('waiting', '自動接続の待機中 · 画面はまだ共有されていません')
                 messages = asyncio.Queue(maxsize=16)
@@ -243,8 +249,11 @@ async def run(url, password, *, notify=console_event):
                             if not isinstance(sdp, str) or not 0 < len(sdp) <= 100000:
                                 raise RuntimeError('不正な接続情報です [RTC-SDP]')
                             pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(urls=STUN)]))
-                            track = DesktopTrack(on_error=capture_failed)
-                            control = Control(track.monitor)
+                            try:
+                                track = DesktopTrack(on_error=capture_failed)
+                                control = Control(track.monitor)
+                            except Exception as exc:
+                                raise RuntimeError(f'画面収録または操作権限を確認してください [CAPTURE-INIT]: {type(exc).__name__}') from exc
                             channel_accepted = False
                             @pc.on('datachannel')
                             def channel(ch):
@@ -330,8 +339,12 @@ async def wait_continuously(url, password, notify=console_event):
             notify(kind, value)
         try:
             await run(url, password, notify=event)
-        except HostAuthError:
-            raise
+        except HostAuthError as exc:
+            if exc.code != 'RATE_LIMIT':
+                raise
+            notify('status', str(exc))
+            await asyncio.sleep(65)
+            continue
         except Exception as exc:
             notify('status', f'通信エラー: {type(exc).__name__}: {exc}')
         if registered:

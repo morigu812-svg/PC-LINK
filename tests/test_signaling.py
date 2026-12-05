@@ -58,11 +58,26 @@ class PrivateTests(unittest.IsolatedAsyncioTestCase):
     async def test_host_auth(self):
         h=await self.client.ws_connect('/ws')
         await h.send_json({'type':'host'})
+        self.assertEqual((await h.receive_json(timeout=4))['code'],'UPDATE_REQUIRED')
+        self.assertIsNone(self.state.room)
+    async def test_incorrect_host_password(self):
+        h=await self.client.ws_connect('/ws')
+        await h.send_json({'type':'host','password':'incorrect'})
         self.assertEqual((await h.receive_json(timeout=4))['code'],'AUTH_REQUIRED')
         self.assertIsNone(self.state.room)
     async def test_waiting_never_expires(self):
         h=await self.host()
         self.assertFalse(expired(self.state.room))
+    async def test_authenticated_status(self):
+        r=await self.client.get('/auth/status')
+        self.assertFalse((await r.json())['authenticated'])
+        token=await self.login()
+        h=await self.host()
+        r=await self.client.get('/auth/status',headers={'Cookie':f'{COOKIE}={token}'})
+        data=await r.json()
+        self.assertTrue(data['authenticated'])
+        self.assertTrue(data['hostWaiting'])
+        self.assertEqual(data['version'],'0.3.1')
     async def test_offline(self):
         v=await self.viewer(await self.login())
         self.assertEqual((await v.receive_json(timeout=4))['code'],'HOST_OFFLINE')

@@ -56,8 +56,8 @@ class HostWindow:
         self.active_password=None
         self.store_requested=False
         root.title('PC-LINK')
-        root.geometry('560x580')
-        root.minsize(480,540)
+        root.geometry('580x650')
+        root.minsize(480,600)
         root.configure(bg=BG)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root)
@@ -85,7 +85,7 @@ class HostWindow:
         titles.pack(side='left',fill='x',expand=True)
         tk.Label(titles,text='PC-LINK',bg=BG,fg=TEXT,font=(FONT,23,'bold'),anchor='w').pack(fill='x')
         tk.Label(titles,text='Personal Remote Desktop',bg=BG,fg=MUTED,font=(FONT,10),anchor='w').pack(fill='x')
-        tk.Label(top,text='0.3',bg=BG,fg=MUTED,font=(FONT,10)).pack(side='right')
+        tk.Label(top,text='0.3.1',bg=BG,fg=MUTED,font=(FONT,10)).pack(side='right')
         status_card=tk.Frame(outer,bg=PANEL,highlightbackground=LINE,highlightthickness=1,padx=20,pady=20)
         status_card.pack(fill='x',pady=(25,16))
         self.chip=tk.Label(status_card,text='●  停止中',bg=PANEL,fg=MUTED,font=(FONT,11,'bold'),anchor='w')
@@ -113,6 +113,7 @@ class HostWindow:
         self.stop_button=ttk.Button(self.actions,text='共有・待機を停止',style='Stop.TButton',command=self.stop,state='disabled')
         self.stop_button.pack(side='left',fill='x',expand=True,padx=(5,0))
         ttk.Button(outer,text='PC-LINKのWebサイトを開く',style='Quiet.TButton',command=lambda:webbrowser.open(URL)).pack(fill='x',pady=(9,0))
+        ttk.Button(self.setup,text='初回設定方法を開く',style='Quiet.TButton',command=lambda:webbrowser.open('https://github.com/morigu812-svg/PC-LINK#初回設定')).pack(fill='x',pady=(6,0))
         self.forget_button=ttk.Button(outer,text='保存した認証情報を削除',style='Quiet.TButton',command=self.forget,state='disabled')
         self.forget_button.pack(fill='x',pady=(9,0))
         tk.Label(outer,text='本人認証済みの端末のみ接続できます。アプリを閉じると停止します。',
@@ -140,11 +141,12 @@ class HostWindow:
             self.setup.pack_forget()
 
     def load_saved(self):
-        if self.running or self.closing:
+        if self.running or self.closing or (self.thread and self.thread.is_alive()):
             return
         try:
             value=keyring.get_password(SERVICE,ACCOUNT)
         except Exception:
+            self.show_setup(True)
             self.status('setup','OSの認証情報ストアが利用できません。入力して開始できますが、次回起動時も入力が必要です。')
             return
         if valid_password(value):
@@ -153,9 +155,13 @@ class HostWindow:
             self.show_setup(False)
             self.launch(value,False)
         else:
+            self.saved=False
+            self.show_setup(True)
             self.status('setup','最初の一度だけ、本人用パスワードを登録してください。')
 
     def start_from_entry(self):
+        if self.running or self.closing or (self.thread and self.thread.is_alive()):
+            return
         value=self.password.get()
         if not valid_password(value):
             messagebox.showinfo('本人認証','20〜128文字の半角パスワードを入力してください。',parent=self.root)
@@ -191,7 +197,7 @@ class HostWindow:
         self.thread.start()
 
     def resume(self):
-        if self.saved:
+        if self.saved and not self.error:
             self.load_saved()
         else:
             self.show_setup(True)
@@ -233,12 +239,13 @@ class HostWindow:
                     self.active_password=None
                     self.store_requested=False
                     self.stop_button.configure(state='disabled')
+                    if not self.saved or self.error:
+                        self.show_setup(True)
                     if not self.error:
                         self.status('stopped','待機・画面共有を停止しました。')
                 elif kind in ('auth_error','error'):
                     self.error=True
                     if kind=='auth_error':
-                        self.saved=False
                         self.show_setup(True)
                     self.status('error',value[:220])
                 elif self.cancel and not self.cancel.is_set():
@@ -283,6 +290,17 @@ def main():
         return
     host.configure_platform()
     root=tk.Tk()
+    # Select the native credential backend instead of a fallback file store.
+    try:
+        if platform.system() == 'Windows':
+            from keyring.backends.Windows import WinVaultKeyring
+            keyring.set_keyring(WinVaultKeyring())
+        elif platform.system() == 'Darwin':
+            from keyring.backends.macOS import Keyring
+            keyring.set_keyring(Keyring())
+    except Exception:
+        from keyring.backends.fail import Keyring as FailKeyring
+        keyring.set_keyring(FailKeyring())
     HostWindow(root)
     root.mainloop()
 
