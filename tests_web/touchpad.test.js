@@ -77,3 +77,68 @@ test('cancel uses release-only action if provided',()=>{
   g.down(1,10,10,0);g.hold(430);g.cancel();
   assert.deepEqual(events,['release']);
 });
+
+test('new native touch cancels orphaned mouse or drag state',()=>{
+  let resets=0;
+  const contacts=new TouchpadGesture.TouchContacts(()=>resets++);
+  contacts.begin(['touch:2'],['touch:2']);
+  assert.equal(resets,1);
+  contacts.add('touch:2');
+  contacts.begin(['touch:2','touch:3'],['touch:3']);
+  assert.equal(resets,1);
+  contacts.add('touch:3');
+  contacts.begin(['touch:4'],['touch:4']);
+  assert.equal(resets,2);
+  assert.equal(contacts.ids.size,0);
+});
+test('reused touch identifier resets instead of blocking subsequent touches',()=>{
+  let resets=0;
+  const c=new TouchpadGesture.TouchContacts(()=>resets++);
+  c.add('touch:1');c.begin(['touch:1'],['touch:1']);
+  assert.equal(resets,1);assert.equal(c.ids.size,0);
+});
+const healthy={open:true,canProbe:true,bufferedAmount:0};
+test('control heartbeat detects a half-open data channel even while video progresses',()=>{
+  const h=new TouchpadGesture.InputHealth();
+  h.frame(0);
+  assert.equal(h.inspect(0,healthy).probeDue,true);
+  h.sent(12,0);h.frame(6499);
+  assert.equal(h.inspect(6499,healthy).restart,undefined);
+  assert.equal(h.reply(11),false);
+  h.frame(6500);assert.equal(h.inspect(6500,healthy).restart,'control');
+});
+test('matching heartbeat reply preserves the session',()=>{
+  const h=new TouchpadGesture.InputHealth();
+  h.frame(0);h.sent(10,0);
+  assert.equal(h.reply(10),true);h.frame(7000);
+  assert.deepEqual(h.inspect(7000,healthy),{videoStalled:false,probeDue:true});
+});
+test('video stall is temporary if playback resumes before the reconnect threshold',()=>{
+  const h=new TouchpadGesture.InputHealth();
+  h.frame(0);
+  assert.equal(h.inspect(1799,healthy).videoStalled,false);
+  assert.equal(h.inspect(1800,healthy).videoStalled,true);
+  h.frame(2100);
+  assert.equal(h.inspect(2100,healthy).videoStalled,false);
+  assert.equal(h.inspect(11100,healthy).restart,'video');
+});
+test('persistent control backlog is detected without cursor capability',()=>{
+  const h=new TouchpadGesture.InputHealth();
+  const congested={open:true,canProbe:false,bufferedAmount:5000};
+  h.frame(0);h.inspect(0,congested);h.frame(3000);
+  assert.equal(h.inspect(3000,{...congested,bufferedAmount:0}).restart,undefined);
+  h.inspect(3500,congested);h.frame(9999);
+  assert.equal(h.inspect(9999,congested).restart,undefined);
+  h.frame(10000);assert.equal(h.inspect(10000,congested).restart,'backlog');
+});
+test('old clients without heartbeat support are not falsely disconnected',()=>{
+  const h=new TouchpadGesture.InputHealth();
+  h.frame(100000);
+  assert.deepEqual(h.inspect(100000,{...healthy,canProbe:false}),{videoStalled:false,probeDue:false});
+});
+test('reset prevents stale session heartbeats from affecting the next connection',()=>{
+  const h=new TouchpadGesture.InputHealth();
+  h.frame(0);h.sent(9,0);h.reset();
+  assert.equal(h.reply(9),false);h.frame(10000);
+  assert.equal(h.inspect(10000,healthy).restart,undefined);
+});

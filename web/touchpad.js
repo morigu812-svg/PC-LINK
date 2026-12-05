@@ -84,11 +84,47 @@
       }
       return true;
     }
+    begin(active,starting){
+      const fresh=new Set(starting);
+      const continuing=new Set(active.filter(id=>!fresh.has(id)));
+      // A new gesture also resets orphaned pointer/drag state that was not tracked.
+      if(!this.ids.size||[...fresh].some(id=>this.ids.has(id))||[...this.ids].some(id=>!continuing.has(id))){
+        this.clear();this.cancel();return true;
+      }
+      return false;
+    }
     add(id){this.ids.add(id);}
     remove(id){this.ids.delete(id);}
     has(id){return this.ids.has(id);}
   }
+  // Pure state machine: independently observe media progress and reliable control.
+  class InputHealth {
+    constructor(){this.reset();}
+    reset(){
+      this.lastFrame=null;this.probe=null;this.lastProbe=-Infinity;this.backlogSince=null;
+    }
+    frame(now){this.lastFrame=now;}
+    resetVideo(){this.lastFrame=null;}
+    sent(id,now){this.probe={id,at:now};this.lastProbe=now;}
+    reply(id){
+      if(!this.probe||this.probe.id!==id)return false;
+      this.probe=null;return true;
+    }
+    inspect(now,{open,canProbe,bufferedAmount}){
+      const age=this.lastFrame===null?0:now-this.lastFrame;
+      if(!open)return {restart:'control'};
+      if(bufferedAmount>4096){
+        if(this.backlogSince===null)this.backlogSince=now;
+      }else this.backlogSince=null;
+      if(this.probe&&now-this.probe.at>=6500)return {restart:'control'};
+      if(this.backlogSince!==null&&now-this.backlogSince>=6500)return {restart:'backlog'};
+      if(age>=9000)return {restart:'video'};
+      return {videoStalled:age>=1800,
+        probeDue:canProbe&&!this.probe&&now-this.lastProbe>=2000&&bufferedAmount<=4096};
+    }
+  }
   TouchpadGesture.TouchContacts=TouchContacts;
+  TouchpadGesture.InputHealth=InputHealth;
   if(typeof module!=='undefined'&&module.exports)module.exports=TouchpadGesture;
   else root.TouchpadGesture=TouchpadGesture;
 })(typeof globalThis!=='undefined'?globalThis:this);
