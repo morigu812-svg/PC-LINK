@@ -87,7 +87,7 @@ async function frames(g){
       if(!live(g))return;
       if(!image.naturalWidth||!image.naturalHeight)throw Error('empty frame');
       surface.style.setProperty('--display-ratio',image.naturalWidth+' / '+image.naturalHeight);
-      if(!ready){setReady(true);note('操作通信：直接HTTPS');enqueue({type:'quality',profile:$('quality').value});}
+      if(!ready){setReady(true);note('操作通信：直接HTTPS');enqueue({type:'quality',profile:$('quality').value});enqueue({type:'fps',value:$('fpsLimit').value==='auto'?'auto':Number($('fpsLimit').value)});}
       drawCursor();count++;bytes+=blob.size;
       const now=performance.now(),elapsed=(now-base)/1000;
       if(elapsed>=2){
@@ -98,7 +98,7 @@ async function frames(g){
   }catch(e){if(live(g))end('映像通信が停止しました。再接続します。',true);}
 }
 function enqueue(item){
-  if(!id||(!ready&&!['quality','ping','release','audio'].includes(item.type)))return false;
+  if(!id||(!ready&&!['quality','fps','ping','release','audio'].includes(item.type)))return false;
   if(queue.length&&item.type==='move'&&queue.at(-1).type==='move')queue[queue.length-1]=item;
   else{
     if(queue.length>=32){
@@ -310,6 +310,7 @@ keyboardForwarder=RemoteKeyboard.install({
 });
 fullscreenControls=TouchpadGesture.installFullscreenControls({surface,getPad:()=>padVisible,setPad:showPad,keyboard:()=>keyboardForwarder});
 $('quality').addEventListener('change',()=>{pref('quality',$('quality').value);enqueue({type:'quality',profile:$('quality').value});});
+$('fpsLimit').addEventListener('change',()=>{pref('fps',$('fpsLimit').value);enqueue({type:'fps',value:$('fpsLimit').value==='auto'?'auto':Number($('fpsLimit').value)});});
 function audioLabel(text){$('audioToggle').textContent=audioOn?'音声をオフ':'音声をオン';$('audioToggle').setAttribute('aria-pressed',String(audioOn));$('audioStatus').textContent=text;}
 function stopAudio(send=true){
   audioEpoch++;audioOn=false;for(const s of audioSources){try{s.stop();}catch{}}audioSources.clear();audioNext=0;
@@ -363,6 +364,7 @@ window.addEventListener('pagehide',()=>end());
 (async()=>{
   showPad(read('pad','true')!=='false');const n=read('size','auto');applySize(n==='auto'?100:n,n!=='auto');
   const q=read('quality','balanced');if(['smooth','balanced','detail'].includes(q))$('quality').value=q;
+  const fps=read('fps','auto');if(fps==='auto'||/^(?:[12][05]|30|5)$/.test(fps))$('fpsLimit').value=fps;
   setReady(false);
   try{const data=await request('/auth/status',{session:null});authenticated=data.authenticated===true;renderAuth();if(authenticated)connect();else say('本人用パスワードを入力してください。');}
   catch{say('PCのHTTPSサーバーに接続できません。');}
