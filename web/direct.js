@@ -5,7 +5,8 @@ let id=null,generation=0,authenticated=false,wanted=true,connecting=false,retry=
 let queue=[],sending=false,seq=0,revision=0,lastCommand=0,cursor={x:.5,y:.5};
 let mode='tap',padVisible=true,manual=false,size=100,contact=null,padSurface=null,holdTimer=null;
 let audioSupported=false,audioOn=false,audioEpoch=0,context=null,gain=null,audioNext=0,audioSources=new Set();
-let keyboardForwarder=null,keyboardExtended=false,remotePlatform='';
+let keyboardForwarder=null,keyboardExtended=false,remotePlatform='',fullscreenControls=null;
+let directHoldTimer=null;
 const clamp=v=>Math.max(0,Math.min(1,v));
 const valid=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -121,7 +122,7 @@ async function flush(g){
       const problem=data.results.find(x=>x!=='ok');
       if(problem)note('PC側の入力処理：'+({'os-error':'失敗しました。PCの権限を確認してください。','held':'ドラッグが残っています。操作を復旧してください。','busy':'混雑しています。','invalid':'入力を受け付けませんでした。'}[problem]||problem),true);
       else if(items.some(x=>!['move','ping','release'].includes(x.type)))note('操作通信：PCから応答あり');
-      if(at===revision&&!contact&&!pad.points.size&&valid(data.cursor)){cursor=data.cursor;drawCursor();}
+      if(at===revision&&!contact&&!pad.points.size&&!directTouch.points.size&&valid(data.cursor)){cursor=data.cursor;drawCursor();}
       lastCommand=performance.now();
     }
   }catch(e){if(live(g))end('操作通信の応答が途切れました。再接続します。',true);}
@@ -149,13 +150,25 @@ const pad=new TouchpadGesture({
   click:b=>click(b),down:()=>enqueue({type:'down',...cursor}),up:()=>enqueue({type:'up',...cursor}),
   cancel:()=>enqueue({type:'release'}),scroll:(dx,dy)=>enqueue({type:'scroll',dx,dy})
 });
+function isFull(){return document.fullscreenElement===surface||document.webkitFullscreenElement===surface||surface.classList.contains('expanded');}
+const directTouch=new TouchpadGesture.DirectTouchGesture({
+  point:(x,y)=>point(x,y),
+  down:(x,y)=>{const p=point(x,y);if(!p)return false;cursor=p;drawCursor();return enqueue({type:'down',...p});},
+  move:(x,y)=>move(point(x,y,true)),
+  up:(x,y)=>{const p=point(x,y,true);if(p){cursor=p;drawCursor();enqueue({type:'up',...p});}else enqueue({type:'release'});},
+  release:()=>enqueue({type:'release'}),
+  anchor:(x,y)=>move(point(x,y,true)),
+  scroll:(dx,dy)=>enqueue({type:'scroll',dx,dy}),
+  click:(b,x,y)=>{const p=point(x,y);if(p){cursor=p;drawCursor();click(b,p);}}
+});
 function resetGesture(send=true){
-  clearTimeout(holdTimer);holdTimer=null;contacts.clear();
+  clearTimeout(holdTimer);holdTimer=null;clearTimeout(directHoldTimer);directHoldTimer=null;contacts.clear();
+  const directIds=[...directTouch.points.keys()];if(send)directTouch.cancel();else directTouch.reset();
   const active=contact,oldSurface=padSurface,ids=[...pad.points.keys()];
   contact=null;padSurface=null;
   if(send)pad.cancel();else pad.reset();
   if(send&&id)enqueue({type:'release'});
-  for(const [el,pid] of [[screen,active?.id],...ids.map(x=>[oldSurface,x])]){
+  for(const [el,pid] of [[screen,active?.id],...ids.map(x=>[oldSurface,x]),...directIds.map(x=>[screen,x])]){
     if(el&&typeof pid==='number'&&el.hasPointerCapture?.(pid)){try{el.releasePointerCapture(pid);}catch{}}
   }
   padArea.classList.remove('active');
@@ -165,6 +178,18 @@ function down(e,area){
   if(!ready||!id||e.target.closest?.('button'))return false;
   if(e.pointerType==='mouse'&&e.button!==0&&e.button!==2)return false;
   if(typeof e.pointerId==='number'&&e.isPrimary&&!contacts.ids.size)resetGesture();
+  if(area===screen&&e.pointerType==='touch'&&(directTouch.points.size||isFull()&&mode!=='trackpad')){
+    if(contact||pad.points.size)return false;
+    if(!directTouch.down(e.pointerId,e.clientX,e.clientY,performance.now(),mode))return false;
+    e.preventDefault();
+    if(typeof e.pointerId==='number'){try{area.setPointerCapture(e.pointerId);}catch{}}
+    clearTimeout(directHoldTimer);directHoldTimer=null;
+    if(directTouch.points.size===1&&mode==='tap')directHoldTimer=setTimeout(()=>{
+      directHoldTimer=null;if(ready&&isFull())directTouch.hold(performance.now());
+    },430);
+    return true;
+  }
+  if(directTouch.points.size)return false;
   const relative=area===padArea||mode==='trackpad';
   if(relative){
     if(contact||(padSurface&&padSurface!==area))return false;
@@ -188,6 +213,7 @@ function down(e,area){
 }
 function motion(e){
   if(!ready)return;
+  if(directTouch.points.has(e.pointerId)){e.preventDefault();directTouch.move(e.pointerId,e.clientX,e.clientY);return;}
   if(pad.points.has(e.pointerId)){
     if(e.pointerType==='mouse'&&!e.buttons){resetGesture();return;}
     e.preventDefault();pad.move(e.pointerId,e.clientX,e.clientY);return;
@@ -203,6 +229,10 @@ function motion(e){
   }
 }
 function up(e){
+  if(directTouch.points.has(e.pointerId)){
+    clearTimeout(directHoldTimer);directHoldTimer=null;e.preventDefault();
+    directTouch.up(e.pointerId,e.clientX,e.clientY,performance.now());return;
+  }
   if(pad.points.has(e.pointerId)){
     clearTimeout(holdTimer);holdTimer=null;e.preventDefault();
     pad.up(e.pointerId,e.clientX,e.clientY,performance.now());
@@ -215,7 +245,7 @@ function up(e){
   if(old.drag){if(p){cursor=p;drawCursor();enqueue({type:'up',...p});}else enqueue({type:'release'});}
   else if(!old.moved&&mode!=='scroll'&&p){cursor=p;drawCursor();click(old.right?'right':'left',p);}
 }
-function cancelPointer(e){if(contact?.id===e.pointerId||pad.points.has(e.pointerId))resetGesture();}
+function cancelPointer(e){if(directTouch.points.has(e.pointerId)||contact?.id===e.pointerId||pad.points.has(e.pointerId))resetGesture();}
 const nativeTouch='ontouchstart' in window;
 const pointerOnly=fn=>e=>{if(!(nativeTouch&&(e.pointerType==='touch'||e.sourceCapabilities?.firesTouchEvents)))fn(e);};
 for(const area of [screen,padArea]){
@@ -231,7 +261,7 @@ for(const area of [screen,padArea]){
 window.addEventListener('pointermove',pointerOnly(motion),true);
 window.addEventListener('pointerup',pointerOnly(up),true);
 window.addEventListener('pointercancel',pointerOnly(cancelPointer),true);
-screen.addEventListener('pointermove',pointerOnly(e=>{if(ready&&e.pointerType==='mouse'&&!e.buttons&&!contact&&!pad.points.size)move(point(e.clientX,e.clientY));}));
+screen.addEventListener('pointermove',pointerOnly(e=>{if(ready&&e.pointerType==='mouse'&&!e.buttons&&!contact&&!pad.points.size&&!directTouch.points.size)move(point(e.clientX,e.clientY));}));
 if(nativeTouch){
   const list=t=>Array.from(t||[]),tid=t=>'touch:'+t.identifier,ids=t=>list(t).map(tid);
   const adapt=(e,t)=>({pointerId:tid(t),pointerType:'touch',button:0,buttons:1,clientX:t.clientX,clientY:t.clientY,target:t.target||e.target,preventDefault:()=>e.preventDefault()});
@@ -249,23 +279,23 @@ if(nativeTouch){
     const ended=list(e.changedTouches).filter(t=>contacts.has(tid(t)));
     if(!contacts.ids.size||!contacts.reconcile(ids(e.touches),ids(ended)))return;
     for(const t of ended){up(adapt(e,t));contacts.remove(tid(t));}
-    if(!contacts.ids.size&&(contact||pad.points.size))resetGesture();
+    if(!contacts.ids.size&&(contact||pad.points.size||directTouch.points.size))resetGesture();
   },{capture:true,passive:false});
   window.addEventListener('touchcancel',e=>{if(contacts.ids.size)resetGesture();},{capture:true,passive:false});
 }
 window.addEventListener('blur',()=>resetGesture());
 function chooseMode(m){resetGesture();mode=m;document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===m)));drawCursor();}
 document.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click',()=>chooseMode(b.dataset.mode)));
-function showPad(value){resetGesture();padVisible=value;$('dedicatedPad').hidden=!value;surface.classList.toggle('has-pad',value);for(const k of ['togglePad','togglePadFull']){$(k).textContent=value?'パッドを隠す':'パッドを表示';$(k).setAttribute('aria-expanded',String(value));}pref('pad',value);drawCursor();}
-for(const k of ['togglePad','togglePadFull'])$(k).addEventListener('click',()=>showPad(!padVisible));$('hidePad').addEventListener('click',()=>showPad(false));
+function showPad(value,save=true){resetGesture();padVisible=value;$('dedicatedPad').hidden=!value;surface.classList.toggle('has-pad',value);for(const k of ['togglePad','togglePadFull']){$(k).textContent=value?'パッドを隠す':'パッドを表示';$(k).setAttribute('aria-expanded',String(value));}if(save)pref('pad',value);drawCursor();}
+for(const k of ['togglePad','togglePadFull'])$(k).addEventListener('click',()=>showPad(!padVisible,!fullscreenControls?.active()));$('hidePad').addEventListener('click',()=>showPad(false,!fullscreenControls?.active()));
 for(const [k,b] of [['padLeft','left'],['padRight','right']])$(k).addEventListener('click',()=>{resetGesture();click(b);});
 $('recoverInput').addEventListener('click',()=>{if(!id)return;resetGesture();chooseMode('tap');note('操作状態をリセットしました。');});
 function applySize(n,m){resetGesture();size=TouchpadGesture.displaySize(n);manual=m;surface.classList.toggle('manual-display',m);surface.style.setProperty('--display-size',size+'%');$('displaySize').value=String(size);$('displaySizeValue').textContent=m?size+'%':'自動';$('sizeAuto').setAttribute('aria-pressed',String(!m));pref('size',m?size:'auto');drawCursor();}
 $('displaySize').addEventListener('input',()=>applySize($('displaySize').value,true));
 $('sizeSmaller').addEventListener('click',()=>applySize(size-5,true));$('sizeLarger').addEventListener('click',()=>applySize(size+5,true));$('sizeAuto').addEventListener('click',()=>applySize(100,false));
-function setExpanded(on){surface.classList.toggle('expanded',on);document.documentElement.classList.toggle('pc-link-expanded',on);drawCursor();keyboardForwarder?.update();}
+function setExpanded(on){surface.classList.toggle('expanded',on);document.documentElement.classList.toggle('pc-link-expanded',on);if(on)fullscreenControls?.enter();else fullscreenControls?.leave();drawCursor();keyboardForwarder?.update();}
 async function exitFull(){resetGesture();if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}setExpanded(false);}
-$('exitFull').addEventListener('click',exitFull);$('fullscreen').addEventListener('click',async()=>{if(document.fullscreenElement||surface.classList.contains('expanded')){await exitFull();return;}resetGesture();if(!RemoteKeyboard.prefersInPageFullscreen(navigator)&&surface.requestFullscreen){try{await surface.requestFullscreen();keyboardForwarder?.update();return;}catch{}}setExpanded(true);});
+$('exitFull').addEventListener('click',exitFull);$('fullscreen').addEventListener('click',async()=>{if(document.fullscreenElement||surface.classList.contains('expanded')){await exitFull();return;}resetGesture();fullscreenControls?.enter();if(!RemoteKeyboard.prefersInPageFullscreen(navigator)&&surface.requestFullscreen){try{await surface.requestFullscreen();keyboardForwarder?.update();return;}catch{}}setExpanded(true);});
 document.addEventListener('fullscreenchange',()=>{resetGesture();drawCursor();});window.addEventListener('resize',drawCursor);if(typeof ResizeObserver!=='undefined')new ResizeObserver(drawCursor).observe(screen);
 const mods=new Set();
 document.querySelectorAll('[data-mod]').forEach(b=>b.addEventListener('click',()=>{const k=b.dataset.mod;mods.has(k)?mods.delete(k):mods.add(k);b.setAttribute('aria-pressed',String(mods.has(k)));}));
@@ -277,6 +307,7 @@ keyboardForwarder=RemoteKeyboard.install({
   send:enqueue,extended:()=>keyboardExtended,hostPlatform:()=>remotePlatform,
   report:message=>note(message,true)
 });
+fullscreenControls=TouchpadGesture.installFullscreenControls({surface,getPad:()=>padVisible,setPad:showPad,keyboard:()=>keyboardForwarder});
 $('quality').addEventListener('change',()=>{pref('quality',$('quality').value);enqueue({type:'quality',profile:$('quality').value});});
 function audioLabel(text){$('audioToggle').textContent=audioOn?'音声をオフ':'音声をオン';$('audioToggle').setAttribute('aria-pressed',String(audioOn));$('audioStatus').textContent=text;}
 function stopAudio(send=true){

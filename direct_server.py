@@ -14,7 +14,7 @@ from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 
 ROOT=Path(__file__).resolve().parent
-VERSION='0.6.1'
+VERSION='0.6.2'
 COOKIE='pc_link_direct'
 LEASE=15
 SESSION_MAX=1800

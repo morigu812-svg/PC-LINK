@@ -85,3 +85,19 @@ html.pc-link-expanded,html.pc-link-expanded body{overflow:hidden;overscroll-beha
 .remote-surface.expanded{position:fixed;inset:0;height:100vh;height:100dvh;max-height:100dvh;overscroll-behavior:none;padding-top:max(8px,env(safe-area-inset-top));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right));padding-bottom:max(8px,env(safe-area-inset-bottom))}
 .remote-surface.expanded .screen,.remote-surface.expanded .pad-area{touch-action:none;overscroll-behavior:none}
 .keyboard-help{font-size:10px;color:var(--muted)}
+
+/* Use the entire available viewport for the remote picture. Controls overlay,
+   rather than reserve a row. Leave the exit button always accessible. */
+.full-controls-toggle{display:none}
+.remote-surface:fullscreen,.remote-surface.expanded{padding:0;gap:0;overflow:hidden;height:100%;width:100%;flex-direction:column}
+.remote-surface.expanded{height:100vh;height:100dvh}
+.remote-surface:fullscreen .display-column,.remote-surface.expanded .display-column{height:100%;width:100%;gap:0;flex:1 1 0;min-height:0}
+.remote-surface:fullscreen .screen-stage,.remote-surface.expanded .screen-stage{width:100%;height:100%;min-height:0;flex:1 1 0}
+.remote-surface:fullscreen .screen-stage .screen,.remote-surface.expanded .screen-stage .screen{border:0;border-radius:0;max-height:none}
+.remote-surface:fullscreen .display-size-bar,.remote-surface.expanded .display-size-bar{position:absolute;z-index:15;top:max(6px,env(safe-area-inset-top));right:max(6px,env(safe-area-inset-right));width:max-content;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;padding:4px;gap:4px;background:#1d2129e8;box-shadow:0 3px 14px #0006}
+.remote-surface:fullscreen .full-controls-toggle,.remote-surface.expanded .full-controls-toggle{display:block}
+.remote-surface:fullscreen:not(.controls-open) .display-size-bar>:not(#fullControlsToggle):not(#exitFull),.remote-surface.expanded:not(.controls-open) .display-size-bar>:not(#fullControlsToggle):not(#exitFull){display:none}
+.remote-surface:fullscreen .display-size-bar #fullControlsToggle,.remote-surface.expanded .display-size-bar #fullControlsToggle,.remote-surface:fullscreen .display-size-bar #exitFull,.remote-surface.expanded .display-size-bar #exitFull{font-size:12px;min-height:34px;padding:4px 8px}
+.remote-surface:fullscreen.controls-open .display-size-bar,.remote-surface.expanded.controls-open .display-size-bar{width:min(580px,calc(100% - 12px));padding:8px}
+.remote-surface:fullscreen .dedicated-pad,.remote-surface.expanded .dedicated-pad{position:absolute;z-index:10;right:max(6px,env(safe-area-inset-right));bottom:max(6px,env(safe-area-inset-bottom));width:min(340px,calc(100% - 12px));min-width:0;max-width:none;align-self:auto;box-shadow:0 3px 15px #0008;background:#1d2129f0}
+.remote-surface:fullscreen .pad-area,.remote-surface.expanded .pad-area{height:clamp(74px,16vh,132px)}

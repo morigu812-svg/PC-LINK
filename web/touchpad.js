@@ -73,6 +73,122 @@
       this.reset();
     }
   }
+  // Absolute direct touch: a hold presses the PC mouse at the touched text.
+  // The second finger changes the entire gesture into scrolling.
+  class DirectTouchGesture {
+    constructor(actions){this.actions=actions;this.points=new Map();this.reset();}
+    reset(){
+      this.points.clear();this.started=0;this.mode='tap';this.multi=false;
+      this.blocked=false;this.moved=false;this.dragging=false;
+      this.scrollX=0;this.scrollY=0;this.anchorPending=false;
+    }
+    down(id,x,y,now,mode='tap'){
+      if(this.points.has(id))return false;
+      if(!this.points.size){
+        if(!this.actions.point(x,y))return false;
+        this.reset();this.started=now;this.mode=mode;
+        this.points.set(id,{x,y,sx:x,sy:y});
+        if(mode==='drag')this.beginDrag();
+        else if(mode==='move')this.actions.move(x,y);
+        return true;
+      }
+      // Even touches beginning in letterbox margins are tracked after the first.
+      this.points.set(id,{x,y,sx:x,sy:y});
+      if(this.points.size===2&&!this.multi){
+        if(this.dragging){this.actions.release();this.dragging=false;}
+        this.multi=true;this.anchorPending=true;this.scrollX=this.scrollY=0;
+      }else if(this.points.size>2||this.multi&&this.points.size===2&&this.blocked){
+        this.blocked=true;
+      }
+      return true;
+    }
+    beginDrag(){
+      const first=this.points.values().next().value;
+      if(!first)return;
+      this.dragging=this.actions.down(first.sx,first.sy)===true;
+      if(!this.dragging)this.blocked=true;
+    }
+    hold(now){
+      if(this.mode==='tap'&&this.points.size===1&&!this.multi&&!this.blocked&&!this.moved&&!this.dragging&&now-this.started>=400)this.beginDrag();
+    }
+    scroll(dx,dy){
+      this.scrollX+=dx;this.scrollY+=dy;
+      const sx=Math.max(-5,Math.min(5,Math.trunc(this.scrollX/16)));
+      const sy=Math.max(-5,Math.min(5,Math.trunc(this.scrollY/16)));
+      if(!sx&&!sy)return;
+      if(this.anchorPending){
+        const points=[...this.points.values()];
+        this.actions.anchor(points.reduce((sum,p)=>sum+p.x,0)/points.length,points.reduce((sum,p)=>sum+p.y,0)/points.length);
+        this.anchorPending=false;
+      }
+      this.actions.scroll(sx,sy);
+      this.scrollX-=sx*16;this.scrollY-=sy*16;
+    }
+    move(id,x,y){
+      const p=this.points.get(id);if(!p)return;
+      const dx=x-p.x,dy=y-p.y;
+      p.x=x;p.y=y;
+      if(this.blocked)return;
+      if(this.multi){
+        if(this.points.size===2)this.scroll(dx/2,dy/2);
+        return;
+      }
+      if(Math.hypot(x-p.sx,y-p.sy)>6)this.moved=true;
+      if(this.dragging||this.mode==='move')this.actions.move(x,y);
+      else if(this.mode==='scroll'){
+        if(this.moved&&this.scrollX===0&&this.scrollY===0)this.anchorPending=true;
+        this.scroll(dx,dy);
+      }
+    }
+    up(id,x,y,now){
+      if(!this.points.has(id))return;
+      this.move(id,x,y);this.points.delete(id);
+      if(this.multi){
+        // Once either finger lifts, suppress the remaining finger until all lift.
+        this.blocked=true;
+        if(!this.points.size)this.reset();
+        return;
+      }
+      if(this.dragging)this.actions.up(x,y);
+      else if(!this.blocked&&!this.moved&&(this.mode==='tap'||this.mode==='right')&&now-this.started<650)this.actions.click(this.mode==='right'?'right':'left',x,y);
+      this.reset();
+    }
+    cancel(){
+      if(this.dragging)this.actions.release();
+      this.reset();
+    }
+  }
+  // The controls float over the picture rather than taking space from it.
+  // Temporary fullscreen pad visibility never changes the normal-mode preference.
+  function installFullscreenControls({surface,getPad,setPad,keyboard}){
+    const button=document.getElementById('fullControlsToggle');
+    let priorPad=null;
+    const setOpen=on=>{
+      surface.classList.toggle('controls-open',on);
+      button.setAttribute('aria-expanded',String(on));
+      button.textContent=on?'操作を閉じる':'操作メニュー';
+      if(!on){keyboard()?.reset();keyboard()?.focusScreen();}
+    };
+    button.addEventListener('click',()=>setOpen(!surface.classList.contains('controls-open')));
+    function enter(){
+      if(priorPad!==null)return;
+      priorPad=Boolean(getPad());
+      setPad(false,false);
+      setOpen(false);
+    }
+    function leave(){
+      if(priorPad===null)return;
+      const restore=priorPad;priorPad=null;
+      setOpen(false);setPad(restore,false);
+    }
+    function active(){return priorPad!==null;}
+    for(const event of ['fullscreenchange','webkitfullscreenchange']){
+      document.addEventListener(event,()=>{
+        if(document.fullscreenElement!==surface&&document.webkitFullscreenElement!==surface&&!surface.classList.contains('expanded'))leave();
+      });
+    }
+    return {enter,leave,active};
+  }
   class TouchContacts {
     constructor(cancel){this.ids=new Set();this.cancel=cancel;}
     clear(){this.ids.clear();}
@@ -145,6 +261,8 @@
   TouchpadGesture.videoPoint=videoPoint;
   TouchpadGesture.displaySize=displaySize;
   TouchpadGesture.TouchContacts=TouchContacts;
+  TouchpadGesture.DirectTouchGesture=DirectTouchGesture;
+  TouchpadGesture.installFullscreenControls=installFullscreenControls;
   class InputReceipts {
     constructor(){this.reset();}
     reset(){this.pending=new Map();this.next=0;this.lastMove=-Infinity;}

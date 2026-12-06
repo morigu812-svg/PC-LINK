@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="/assets/style.css"><script src="/assets/touchpad.js" defer></script><script src="/assets/keyboard.js" defer></script><script src="/assets/direct.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Direct HTTPS</small></div></div><div class="header-actions"><span class="tag">Preview 0.6.1</span><button id="logout" hidden>ログアウト</button></div></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Direct HTTPS</small></div></div><div class="header-actions"><span class="tag">Preview 0.6.2</span><button id="logout" hidden>ログアウト</button></div></header>
 <main>
 <section id="pair" class="pair"><div class="intro"><div class="eyebrow">PERSONAL REMOTE ACCESS</div><h1>自宅のPCに、<br>直接つながる。</h1><p>このサイトはPC自身から配信されています。外部中継は使用しません。</p></div>
 <form id="loginForm" class="panel" hidden><label for="password">本人用パスワード</label><input id="password" type="password" autocomplete="current-password" required maxlength="128"><button id="loginButton" type="submit" class="primary">本人認証</button></form>
@@ -17,7 +17,7 @@
 <div class="audio-row"><button id="audioToggle" type="button" aria-pressed="false" disabled>音声をオン</button><input id="audioVolume" type="range" min="0" max="100" value="100" aria-label="音量"><small id="audioStatus" role="status">音声はオフ</small></div>
 <div id="remoteSurface" class="remote-surface has-pad">
 <div class="display-column"><div class="display-size-bar" role="group" aria-label="画面サイズ">
-<label for="displaySize">画面サイズ</label><button id="sizeSmaller" type="button" aria-label="縮小">−</button><input id="displaySize" type="range" min="35" max="100" step="5" value="100"><button id="sizeLarger" type="button" aria-label="拡大">＋</button><output id="displaySizeValue">自動</output><button id="sizeAuto" aria-pressed="true">自動</button><button id="recoverInput">操作を復旧</button><button id="togglePadFull" class="pad-full-toggle">パッドを隠す</button><button id="exitFull" class="exitFull">全画面を終了</button><small id="inputStatus" class="input-status" role="status">操作通信を準備中…</small><div id="fullKeyboard" class="full-keyboard" role="group" aria-label="全画面キーボード操作" hidden>
+<label for="displaySize">画面サイズ</label><button id="sizeSmaller" type="button" aria-label="縮小">−</button><input id="displaySize" type="range" min="35" max="100" step="5" value="100"><button id="sizeLarger" type="button" aria-label="拡大">＋</button><output id="displaySizeValue">自動</output><button id="sizeAuto" aria-pressed="true">自動</button><button id="recoverInput">操作を復旧</button><button id="togglePadFull" class="pad-full-toggle">パッドを隠す</button><button id="fullControlsToggle" class="full-controls-toggle" type="button" aria-expanded="false">操作メニュー</button><button id="exitFull" class="exitFull">全画面を終了</button><small id="inputStatus" class="input-status" role="status">操作通信を準備中…</small><div id="fullKeyboard" class="full-keyboard" role="group" aria-label="全画面キーボード操作" hidden>
 <button id="keyboardCapture" type="button" aria-pressed="true">キーボード：PC</button>
 <select id="commandMapping" aria-label="Commandキーの割り当て"><option value="auto">⌘ 自動</option><option value="ctrl">⌘ → Ctrl</option><option value="meta">⌘ → Win/⌘</option></select>
 <button id="keyboardTextToggle" type="button" aria-expanded="false" aria-controls="keyboardTextForm">文字入力</button>

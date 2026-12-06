@@ -58,7 +58,8 @@ let inputTimer=null,lastPlayAttempt=-Infinity;
 const inputHealth=new TouchpadGesture.InputHealth();
 const inputReceipts=new TouchpadGesture.InputReceipts();
 let inputAckSupported=false,lastInputWarning=-Infinity;
-let keyboardForwarder=null,keyboardExtended=false,remotePlatform='';
+let keyboardForwarder=null,keyboardExtended=false,remotePlatform='',fullscreenControls=null;
+let directHoldTimer=null;
 function inputNote(message,error=false){
   const el=$('inputStatus');
   el.textContent=message;el.classList.toggle('input-warning',error);
@@ -238,7 +239,8 @@ function queueMotion(p,fast){
   });
 }
 function release(){
-  clearMotion();clearTimeout(padTimer);padTimer=null;
+  clearMotion();clearTimeout(padTimer);padTimer=null;clearTimeout(directHoldTimer);directHoldTimer=null;
+  const directIds=[...directTouch.points.keys()];directTouch.cancel();
   touchContacts.clear();
   const oldPad=padSurface,oldPadIds=[...pad.points.keys()];
   const oldRight=padRightPointer;
@@ -246,7 +248,7 @@ function release(){
   const oldPointer=pointer;pointer=null;
   // Always release a possibly orphaned host button, even if local state was lost.
   send({type:'release'});
-  for(const [surface,id] of [...oldPadIds.map(id=>[oldPad,id]),[padArea,oldRight?.id],[screen,oldPointer?.id]]){
+  for(const [surface,id] of [...oldPadIds.map(id=>[oldPad,id]),...directIds.map(id=>[screen,id]),[padArea,oldRight?.id],[screen,oldPointer?.id]]){
     if(surface&&typeof id==='number'&&surface.hasPointerCapture?.(id)){
       try{surface.releasePointerCapture(id);}catch{}
     }
@@ -645,6 +647,18 @@ const pad=new TouchpadGesture({
   move:padMove,click:padClick,down:padDown,up:padUp,cancel:()=>send({type:'release'}),
   scroll:(dx,dy)=>send({type:'scroll',dx,dy})
 });
+function isFull(){return document.fullscreenElement===remoteSurface||document.webkitFullscreenElement===remoteSurface||remoteSurface.classList.contains('expanded');}
+function absolutePoint(x,y,clamp=false){return TouchpadGesture.videoPoint(videoGeometry(),x,y,clamp);}
+const directTouch=new TouchpadGesture.DirectTouchGesture({
+  point:(x,y)=>absolutePoint(x,y),
+  down:(x,y)=>{const p=absolutePoint(x,y);clearMotion();return !!p&&send({type:'down',...p});},
+  move:(x,y)=>{const p=absolutePoint(x,y,true);if(p)queueMotion(p,false);},
+  up:(x,y)=>{const p=absolutePoint(x,y,true);clearMotion();if(p)send({type:'up',...p});send({type:'release'});},
+  release:()=>{clearMotion();send({type:'release'});},
+  anchor:(x,y)=>{const p=absolutePoint(x,y,true);clearMotion();if(p)send({type:'move',...p});},
+  scroll:(dx,dy)=>send({type:'scroll',dx,dy}),
+  click:(button,x,y)=>{const p=absolutePoint(x,y);clearMotion();if(p)send({type:'click',button,...p});}
+});
 function setMode(m){
   release();mode=m;
   document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
@@ -666,8 +680,8 @@ function setPadVisible(value,save=true){
   if(save){try{localStorage.setItem('pc-link-dedicated-pad',padVisible?'shown':'hidden');}catch{}}
   drawCursor();if(padVisible)requestCursor();
 }
-for(const id of ['togglePad','togglePadFull'])$(id).addEventListener('click',()=>setPadVisible(!padVisible));
-$('hidePad').addEventListener('click',()=>setPadVisible(false));
+for(const id of ['togglePad','togglePadFull'])$(id).addEventListener('click',()=>setPadVisible(!padVisible,!fullscreenControls?.active()));
+$('hidePad').addEventListener('click',()=>setPadVisible(false,!fullscreenControls?.active()));
 $('recoverInput').addEventListener('click',()=>{
   if(!pc)return;
   release();
@@ -757,6 +771,17 @@ function pointerDown(e,surface=screen){
   if(e.pointerType==='mouse'&&e.button!==0&&e.button!==2)return false;
   // A new primary PointerEvent starts fresh if no native touch is active.
   if(typeof e.pointerId==='number'&&e.isPrimary&&!touchContacts.ids.size)release();
+  if(surface===screen&&e.pointerType==='touch'&&(directTouch.points.size||isFull()&&mode!=='trackpad')){
+    if(pointer||pad.points.size||padRightPointer)return false;
+    if(!directTouch.down(e.pointerId,e.clientX,e.clientY,performance.now(),mode))return false;
+    e.preventDefault();capturePointer(screen,e.pointerId);
+    clearTimeout(directHoldTimer);directHoldTimer=null;
+    if(directTouch.points.size===1&&mode==='tap')directHoldTimer=setTimeout(()=>{
+      directHoldTimer=null;if(videoReady&&isFull())directTouch.hold(performance.now());
+    },430);
+    return true;
+  }
+  if(directTouch.points.size)return false;
   const relative=surface===padArea||(mode==='trackpad'&&e.pointerType!=='mouse');
   if(relative){
     if(pointer||padRightPointer||(padSurface&&padSurface!==surface))return false;
@@ -789,6 +814,7 @@ function pointerDown(e,surface=screen){
 }
 function pointerMove(e){
   if(!videoReady)return;
+  if(directTouch.points.has(e.pointerId)){e.preventDefault();directTouch.move(e.pointerId,e.clientX,e.clientY);return;}
   if(pad.points.has(e.pointerId)){
     if(e.pointerType==='mouse'&&e.buttons===0){release();return;}
     e.preventDefault();pad.move(e.pointerId,e.clientX,e.clientY);return;
@@ -807,6 +833,10 @@ function pointerMove(e){
   else if(!pointer.right&&mode==='scroll'){const delta=e.clientY-pointer.lastY;if(Math.abs(delta)>12){send({type:'scroll',dy:Math.max(-5,Math.min(5,Math.round(delta/20)||Math.sign(delta)))});pointer.lastY=e.clientY;}}
 }
 function pointerUp(e){
+  if(directTouch.points.has(e.pointerId)){
+    clearTimeout(directHoldTimer);directHoldTimer=null;e.preventDefault();
+    directTouch.up(e.pointerId,e.clientX,e.clientY,performance.now());return;
+  }
   if(padRightPointer?.id===e.pointerId){
     const previous=padRightPointer;padRightPointer=null;e.preventDefault();
     if(!previous.moved&&Math.hypot(e.clientX-previous.x,e.clientY-previous.y)<=7)padClick('right');
@@ -829,7 +859,7 @@ function pointerUp(e){
   pointer=null;
 }
 function pointerCancelled(e){
-  if(pad.points.has(e.pointerId)||pointer?.id===e.pointerId||padRightPointer?.id===e.pointerId)release();
+  if(directTouch.points.has(e.pointerId)||pad.points.has(e.pointerId)||pointer?.id===e.pointerId||padRightPointer?.id===e.pointerId)release();
 }
 function pointerOnly(handler){
   return e=>{if(!(nativeTouch&&(e.pointerType==='touch'||e.sourceCapabilities?.firesTouchEvents)))handler(e);};
@@ -841,7 +871,7 @@ for(const surface of [screen,padArea]){
 }
 window.addEventListener('pointermove',pointerOnly(pointerMove),true);
 screen.addEventListener('pointermove',pointerOnly(e=>{
-  if(videoReady&&e.pointerType==='mouse'&&!e.buttons&&!pointer&&!pad.points.size&&!padRightPointer){
+  if(videoReady&&e.pointerType==='mouse'&&!e.buttons&&!pointer&&!pad.points.size&&!padRightPointer&&!directTouch.points.size){
     const p=pos(e);if(p)queueMotion(p,true);
   }
 }));
@@ -885,7 +915,7 @@ if(nativeTouch){
     for(const t of changed){
       pointerUp(adapt(e,t));touchContacts.remove(touchId(t));
     }
-    if(!touchContacts.ids.size&&(pointer||pad.points.size))release();
+    if(!touchContacts.ids.size&&(pointer||pad.points.size||directTouch.points.size))release();
   },{capture:true,passive:false});
   window.addEventListener('touchcancel',e=>{
     if(touchContacts.ids.size&&(!e.changedTouches?.length||list(e.changedTouches).some(t=>touchContacts.has(touchId(t)))))release();
@@ -906,6 +936,7 @@ padArea.addEventListener('wheel',e=>wheelScroll(e,padArea),{passive:false});
 function setExpanded(on){
   remoteSurface.classList.toggle('expanded',on);
   document.documentElement.classList.toggle('pc-link-expanded',on);
+  if(on)fullscreenControls?.enter();else fullscreenControls?.leave();
   drawCursor();keyboardForwarder?.update();
 }
 async function exitFull(){
@@ -916,7 +947,7 @@ async function exitFull(){
 $('exitFull').addEventListener('click',exitFull);
 $('fullscreen').addEventListener('click',async()=>{
   if(document.fullscreenElement||remoteSurface.classList.contains('expanded')){await exitFull();return;}
-  release();
+  release();fullscreenControls?.enter();
   // Touch devices use a viewport overlay: Safari's native swipe-to-dismiss is not under our control.
   if(!RemoteKeyboard.prefersInPageFullscreen(navigator)&&remoteSurface.requestFullscreen){try{await remoteSurface.requestFullscreen();keyboardForwarder?.update();return;}catch{}}
   setExpanded(true);
@@ -931,6 +962,7 @@ keyboardForwarder=RemoteKeyboard.install({
   send,extended:()=>keyboardExtended,hostPlatform:()=>remotePlatform,
   report:message=>inputNote(message,true)
 });
+fullscreenControls=TouchpadGesture.installFullscreenControls({surface:remoteSurface,getPad:()=>padVisible,setPad:setPadVisible,keyboard:()=>keyboardForwarder});
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){finish('画面を離れたため接続を停止しました。');}
   else if(authenticated&&autoWanted)connect();
