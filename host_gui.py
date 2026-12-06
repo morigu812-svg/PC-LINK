@@ -394,7 +394,7 @@ def main():
         if platform.system()=='Windows':
             import pyaudiowpatch
             assert hasattr(pyaudiowpatch.PyAudio,'get_default_wasapi_loopback')
-            assert BUILD_RUN_ID > 0
+            assert BUILD_RUN_ID > 0 or not getattr(sys,'frozen',False)
         assert valid_password('test-only-strong-password-1234')
         assert not valid_password('short')
         return
