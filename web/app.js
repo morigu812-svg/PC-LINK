@@ -90,10 +90,9 @@ try{
   if(['auto','smooth','fluid','balanced','highfluid','detail'].includes(pref))qualitySelector.value=pref;
 }catch{}
 function applyQuality(profile){
-  if(!qualitySupported||dc?.readyState!=='open')return;
-  if(!qualityProfiles.includes(profile))return;
-  if(dc.bufferedAmount>4096)return;
-  try{dc.send(JSON.stringify({type:'quality',profile}));qualityProfile=profile;}catch{}
+  if(!qualitySupported||dc?.readyState!=='open')return false;
+  if(!qualityProfiles.includes(profile)||dc.bufferedAmount>4096)return false;
+  try{dc.send(JSON.stringify({type:'quality',profile}));qualityProfile=profile;return true;}catch{return false;}
 }
 function setQuality(){
   poorSamples=goodSamples=0;
@@ -150,8 +149,8 @@ function updateStats(g){
         const poor=(Number.isFinite(loss)&&loss>.08)||(Number.isFinite(buffer)&&buffer>.3);
         const good=known&&!poor&&(!Number.isFinite(loss)||loss<.015)&&(!Number.isFinite(buffer)||buffer<.09);
         poorSamples=poor?poorSamples+1:0;goodSamples=good?goodSamples+1:0;
-        if(qualityProfile==='balanced'&&poorSamples>=5){applyQuality('smooth');poorSamples=goodSamples=0;}
-        else if(qualityProfile==='smooth'&&goodSamples>=4){applyQuality('balanced');poorSamples=goodSamples=0;}
+        if(qualityProfile==='balanced'&&poorSamples>=6){if(applyQuality('smooth'))poorSamples=goodSamples=0;}
+        else if(qualityProfile==='smooth'&&goodSamples>=3){if(applyQuality('balanced'))poorSamples=goodSamples=0;}
       }
     }catch{}finally{if(current(g))statsBusy=false;}
   })();
@@ -373,7 +372,7 @@ async function startRtc(g){
       }
     }catch{}
   };
-  statsTimer=setInterval(()=>updateStats(g),2000);
+  statsTimer=setInterval(()=>updateStats(g),1000);
   inputTimer=setInterval(()=>watchInput(g),500);
   dc.onclose=()=>{if(current(g))finish('操作接続が切断されました。再接続します。',true);};
   dc.onerror=()=>{if(current(g))finish('操作通信でエラーが発生しました。',true);};
