@@ -10,6 +10,23 @@ class InputTests(unittest.TestCase):
         self.keyboard=patch.object(host.keyboard,'Controller').start()
         self.addCleanup(patch.stopall)
         self.control=host.Control({'left':0,'top':0,'width':100,'height':100})
+    def test_extended_shortcut_and_modifier_release(self):
+        k=self.keyboard.return_value
+        self.assertEqual(self.control.handle('{"type":"key","key":"c","mods":["Ctrl","Shift"]}'),'ok')
+        self.assertEqual([x.args[0] for x in k.press.call_args_list],[host.keyboard.Key.ctrl,host.keyboard.Key.shift,'c'])
+        self.assertEqual([x.args[0] for x in k.release.call_args_list],['c',host.keyboard.Key.shift,host.keyboard.Key.ctrl])
+        k.reset_mock()
+        self.assertEqual(self.control.handle('{"type":"key","key":"Meta","mods":[]}'),'ok')
+        k.press.assert_called_once_with(host.keyboard.Key.cmd)
+        k.release.assert_called_once_with(host.keyboard.Key.cmd)
+    def test_punctuation_shortcut_and_invalid_key(self):
+        k=self.keyboard.return_value
+        self.assertEqual(self.control.handle('{"type":"key","key":"/","mods":["Ctrl"]}'),'ok')
+        self.assertEqual([x.args[0] for x in k.press.call_args_list],[host.keyboard.Key.ctrl,'/'])
+        k.reset_mock()
+        self.assertEqual(self.control.handle('{"type":"key","key":"Meta","mods":["Ctrl"]}'),'invalid')
+        self.assertEqual(self.control.handle('{"type":"key","key":"unknown","mods":[]}'),'invalid')
+        k.press.assert_not_called()
     def test_invalid_pointer_ignored(self):
         self.control.handle('{"type":"click","button":"left","x":2,"y":0.5}')
         self.mouse.return_value.click.assert_not_called()

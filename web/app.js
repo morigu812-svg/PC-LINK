@@ -58,6 +58,7 @@ let inputTimer=null,lastPlayAttempt=-Infinity;
 const inputHealth=new TouchpadGesture.InputHealth();
 const inputReceipts=new TouchpadGesture.InputReceipts();
 let inputAckSupported=false,lastInputWarning=-Infinity;
+let keyboardForwarder=null,keyboardExtended=false,remotePlatform='';
 function inputNote(message,error=false){
   const el=$('inputStatus');
   el.textContent=message;el.classList.toggle('input-warning',error);
@@ -161,6 +162,7 @@ function setInputEnabled(on){
   document.querySelectorAll('#workspace .toolbar button:not(#fullscreen):not(#togglePad):not(#recoverInput),#workspace .keyboard button,#workspace .keyboard input').forEach(el=>{el.disabled=!on;});
   $('padLeft').disabled=!on;$('padRight').disabled=!on;
   padArea.setAttribute('aria-disabled',String(!on));
+  keyboardForwarder?.update();
 }
 const say=s=>{status.textContent=s;};
 const wsUrl=()=> (location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/ws';
@@ -279,7 +281,7 @@ function finish(message='切断しました。',retry=false){
   release();offerSent=false;setInputEnabled(false);
   resetAudio();
   stopFrameWatch();
-  videoReady=false;channelReady=false;ready=false;
+  videoReady=false;channelReady=false;ready=false;keyboardExtended=false;remotePlatform='';
   clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
   poorSamples=goodSamples=0;qualitySupported=motionSupported=cursorSupported=false;qualityProfile='balanced';pointerSeq=0;
   cursor={x:.5,y:.5};cursorEpoch=0;cursorQuery=null;drawCursor();
@@ -289,9 +291,9 @@ function finish(message='切断しました。',retry=false){
   leavePoll(oldPoll);
   if(oldWs?.readyState===WebSocket.OPEN){try{oldWs.send(JSON.stringify({type:'leave'}));}catch{}}
   try{oldWs?.close();}catch{}try{oldMotion?.close();}catch{}try{oldDc?.close();}catch{}try{oldPc?.close();}catch{}
-  video.srcObject=null;remoteSurface.classList.remove('expanded');
+  video.srcObject=null;setExpanded(false);
   if(document.fullscreenElement)Promise.resolve(document.exitFullscreen?.()).catch(()=>{});
-  $('workspace').hidden=true;$('pair').hidden=false;
+  $('workspace').hidden=true;$('pair').hidden=false;keyboardForwarder?.reset();
   $('screenPlaceholder').hidden=false;$('playVideo').hidden=true;$('connectionDot').classList.remove('online');
   mods.clear();document.querySelectorAll('[data-mod]').forEach(b=>b.setAttribute('aria-pressed','false'));
   setMode(preferredMode);setBusy(false);say(message);
@@ -333,7 +335,7 @@ async function startRtc(g){
         motionSupported=data.motion===true;
         audioCap=data.audio===true;renderAudio();
         cursorSupported=data.cursorSync===true;
-        inputAckSupported=data.inputAck===true;
+        inputAckSupported=data.inputAck===true;keyboardExtended=data.keyboardExtended===true;remotePlatform=typeof data.platform==='string'?data.platform:'';keyboardForwarder?.update();
         if(inputAckSupported)inputNote('操作通信：応答確認に対応');
         if(cursorEpoch===0&&validPoint(data.cursor))updateCursor(data.cursor,false);
         if(mode==='trackpad'||padVisible)requestCursor();
@@ -901,23 +903,34 @@ function wheelScroll(e,surface){
 }
 screen.addEventListener('wheel',e=>wheelScroll(e,screen),{passive:false});
 padArea.addEventListener('wheel',e=>wheelScroll(e,padArea),{passive:false});
+function setExpanded(on){
+  remoteSurface.classList.toggle('expanded',on);
+  document.documentElement.classList.toggle('pc-link-expanded',on);
+  drawCursor();keyboardForwarder?.update();
+}
 async function exitFull(){
   release();
   if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}
-  remoteSurface.classList.remove('expanded');drawCursor();
+  setExpanded(false);
 }
 $('exitFull').addEventListener('click',exitFull);
 $('fullscreen').addEventListener('click',async()=>{
   if(document.fullscreenElement||remoteSurface.classList.contains('expanded')){await exitFull();return;}
   release();
-  if(remoteSurface.requestFullscreen){try{await remoteSurface.requestFullscreen();return;}catch{}}
-  remoteSurface.classList.add('expanded');drawCursor();
+  // Touch devices use a viewport overlay: Safari's native swipe-to-dismiss is not under our control.
+  if(!RemoteKeyboard.prefersInPageFullscreen(navigator)&&remoteSurface.requestFullscreen){try{await remoteSurface.requestFullscreen();keyboardForwarder?.update();return;}catch{}}
+  setExpanded(true);
 });
 function sendKey(key,extra=[]){if(!send({type:'key',key,mods:[...new Set([...mods,...extra])]}))return;mods.clear();document.querySelectorAll('[data-mod]').forEach(b=>b.setAttribute('aria-pressed','false'));}
 document.querySelectorAll('[data-mod]').forEach(b=>b.addEventListener('click',()=>{const m=b.dataset.mod;mods.has(m)?mods.delete(m):mods.add(m);b.setAttribute('aria-pressed',String(mods.has(m)));}));
 document.querySelectorAll('[data-key]').forEach(b=>b.addEventListener('click',()=>sendKey(b.dataset.key)));
 $('textForm').addEventListener('submit',e=>{e.preventDefault();const t=$('text').value;if(t&&send({type:'text',text:t}))$('text').value='';});
-screen.addEventListener('keydown',e=>{if(e.key==='Escape'&&(remoteSurface.classList.contains('expanded')||document.fullscreenElement)){exitFull();return;}if(e.isComposing||!videoReady||dc?.readyState!=='open')return;const m=[];if(e.ctrlKey)m.push('Ctrl');if(e.altKey)m.push('Alt');if(e.shiftKey)m.push('Shift');if(e.metaKey)m.push('Meta');if(/^(Enter|Backspace|Tab|Escape|Arrow(Up|Down|Left|Right)|Delete|Home|End|PageUp|PageDown|F([1-9]|1[0-2]))$/.test(e.key)||((e.ctrlKey||e.metaKey||e.altKey)&&/^[a-zA-Z0-9]$/.test(e.key))){e.preventDefault();sendKey(e.key,m);}else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();send({type:'text',text:e.key});}});
+keyboardForwarder=RemoteKeyboard.install({
+  surface:remoteSurface,screen,
+  canSend:()=>authenticated&&!$('workspace').hidden&&videoReady&&dc?.readyState==='open',
+  send,extended:()=>keyboardExtended,hostPlatform:()=>remotePlatform,
+  report:message=>inputNote(message,true)
+});
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){finish('画面を離れたため接続を停止しました。');}
   else if(authenticated&&autoWanted)connect();

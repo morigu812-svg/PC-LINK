@@ -35,7 +35,7 @@ class PrivateTests(unittest.IsolatedAsyncioTestCase):
         return h,v,token
     async def test_assets(self):
         self.assertEqual(await (await self.client.get('/health')).json(),{'ok':True})
-        for path in ('/','/assets/app.js','/assets/touchpad.js','/assets/style.css','/auth/status'):
+        for path in ('/','/assets/app.js','/assets/touchpad.js','/assets/keyboard.js','/assets/style.css','/auth/status'):
             r=await self.client.get(path)
             self.assertEqual(r.status,200)
             self.assertIn('no-store',r.headers['Cache-Control'])
@@ -77,7 +77,7 @@ class PrivateTests(unittest.IsolatedAsyncioTestCase):
         data=await r.json()
         self.assertTrue(data['authenticated'])
         self.assertTrue(data['hostWaiting'])
-        self.assertEqual(data['version'],'0.5.4')
+        self.assertEqual(data['version'],'0.6.1')
     async def test_offline(self):
         v=await self.viewer(await self.login())
         self.assertEqual((await v.receive_json(timeout=4))['code'],'HOST_OFFLINE')

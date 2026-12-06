@@ -5,6 +5,7 @@ let id=null,generation=0,authenticated=false,wanted=true,connecting=false,retry=
 let queue=[],sending=false,seq=0,revision=0,lastCommand=0,cursor={x:.5,y:.5};
 let mode='tap',padVisible=true,manual=false,size=100,contact=null,padSurface=null,holdTimer=null;
 let audioSupported=false,audioOn=false,audioEpoch=0,context=null,gain=null,audioNext=0,audioSources=new Set();
+let keyboardForwarder=null,keyboardExtended=false,remotePlatform='';
 const clamp=v=>Math.max(0,Math.min(1,v));
 const valid=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -37,7 +38,7 @@ function setReady(value){
   $('screenPlaceholder').hidden=value;
   for(const el of document.querySelectorAll('[data-mode],[data-key],[data-mod],#padLeft,#padRight,#textForm input,#textForm button'))el.disabled=!value;
   $('audioToggle').disabled=!value||!audioSupported;
-  padArea.setAttribute('aria-disabled',String(!value));drawCursor();
+  padArea.setAttribute('aria-disabled',String(!value));drawCursor();keyboardForwarder?.update();
 }
 function schedule(){
   if(!authenticated||!wanted||document.hidden)return;
@@ -48,8 +49,8 @@ function end(message='切断しました。',again=false){
   queue=[];sending=false;seq=0;revision=0;lastCommand=0;resetGesture(false);stopAudio(false);setReady(false);
   if(frameUrl)URL.revokeObjectURL(frameUrl);frameUrl=null;image.removeAttribute('src');image.hidden=true;
   if(previous)request('/direct/stop',{body:{},session:previous,ms:3500,keepalive:true}).catch(()=>{});
-  surface.classList.remove('expanded');if(document.fullscreenElement)Promise.resolve(document.exitFullscreen?.()).catch(()=>{});
-  $('workspace').hidden=true;$('pair').hidden=false;renderAuth();say(message);
+  setExpanded(false);if(document.fullscreenElement)Promise.resolve(document.exitFullscreen?.()).catch(()=>{});
+  $('workspace').hidden=true;$('pair').hidden=false;keyboardExtended=false;remotePlatform='';keyboardForwarder?.reset();renderAuth();say(message);
   if(again)schedule();
 }
 async function connect(){
@@ -59,7 +60,7 @@ async function connect(){
     const data=await request('/direct/start',{body:{},session:null,ms:15000});
     if(!live(g)){if(data.id)request('/direct/stop',{body:{},session:data.id,keepalive:true}).catch(()=>{});return;}
     if(typeof data.id!=='string'||!data.id)throw Error('invalid session');
-    id=data.id;audioSupported=data.audio===true;cursor=valid(data.cursor)?data.cursor:{x:.5,y:.5};
+    id=data.id;audioSupported=data.audio===true;keyboardExtended=data.keyboardExtended===true;remotePlatform=typeof data.platform==='string'?data.platform:'';cursor=valid(data.cursor)?data.cursor:{x:.5,y:.5};
     connecting=false;queue=[];seq=0;revision=0;lastCommand=performance.now();
     $('pair').hidden=true;$('workspace').hidden=false;$('sessionStatus').textContent='直接HTTPS · 接続済み';
     setReady(false);renderAuth();note('画面を取得しています…');
@@ -262,15 +263,20 @@ $('recoverInput').addEventListener('click',()=>{if(!id)return;resetGesture();cho
 function applySize(n,m){resetGesture();size=TouchpadGesture.displaySize(n);manual=m;surface.classList.toggle('manual-display',m);surface.style.setProperty('--display-size',size+'%');$('displaySize').value=String(size);$('displaySizeValue').textContent=m?size+'%':'自動';$('sizeAuto').setAttribute('aria-pressed',String(!m));pref('size',m?size:'auto');drawCursor();}
 $('displaySize').addEventListener('input',()=>applySize($('displaySize').value,true));
 $('sizeSmaller').addEventListener('click',()=>applySize(size-5,true));$('sizeLarger').addEventListener('click',()=>applySize(size+5,true));$('sizeAuto').addEventListener('click',()=>applySize(100,false));
-async function exitFull(){resetGesture();if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}surface.classList.remove('expanded');drawCursor();}
-$('exitFull').addEventListener('click',exitFull);$('fullscreen').addEventListener('click',async()=>{if(document.fullscreenElement||surface.classList.contains('expanded')){await exitFull();return;}resetGesture();if(surface.requestFullscreen){try{await surface.requestFullscreen();return;}catch{}}surface.classList.add('expanded');drawCursor();});
+function setExpanded(on){surface.classList.toggle('expanded',on);document.documentElement.classList.toggle('pc-link-expanded',on);drawCursor();keyboardForwarder?.update();}
+async function exitFull(){resetGesture();if(document.fullscreenElement){try{await document.exitFullscreen();}catch{}}setExpanded(false);}
+$('exitFull').addEventListener('click',exitFull);$('fullscreen').addEventListener('click',async()=>{if(document.fullscreenElement||surface.classList.contains('expanded')){await exitFull();return;}resetGesture();if(!RemoteKeyboard.prefersInPageFullscreen(navigator)&&surface.requestFullscreen){try{await surface.requestFullscreen();keyboardForwarder?.update();return;}catch{}}setExpanded(true);});
 document.addEventListener('fullscreenchange',()=>{resetGesture();drawCursor();});window.addEventListener('resize',drawCursor);if(typeof ResizeObserver!=='undefined')new ResizeObserver(drawCursor).observe(screen);
 const mods=new Set();
 document.querySelectorAll('[data-mod]').forEach(b=>b.addEventListener('click',()=>{const k=b.dataset.mod;mods.has(k)?mods.delete(k):mods.add(k);b.setAttribute('aria-pressed',String(mods.has(k)));}));
 function key(k){enqueue({type:'key',key:k,mods:[...mods]});mods.clear();document.querySelectorAll('[data-mod]').forEach(b=>b.setAttribute('aria-pressed','false'));}
 document.querySelectorAll('[data-key]').forEach(b=>b.addEventListener('click',()=>key(b.dataset.key)));
 $('textForm').addEventListener('submit',e=>{e.preventDefault();const text=$('text').value;if(text&&enqueue({type:'text',text}))$('text').value='';});
-screen.addEventListener('keydown',e=>{if(e.isComposing||!ready)return;if(e.key==='Escape'&&(document.fullscreenElement||surface.classList.contains('expanded'))){exitFull();return;}if(/^(Enter|Backspace|Tab|Escape|Arrow(Up|Down|Left|Right)|Delete|Home|End|PageUp|PageDown|F([1-9]|1[0-2]))$/.test(e.key)){e.preventDefault();key(e.key);}else if(e.key.length===1&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();enqueue({type:'text',text:e.key});}});
+keyboardForwarder=RemoteKeyboard.install({
+  surface,screen,canSend:()=>authenticated&&!!id&&ready&&!$('workspace').hidden,
+  send:enqueue,extended:()=>keyboardExtended,hostPlatform:()=>remotePlatform,
+  report:message=>note(message,true)
+});
 $('quality').addEventListener('change',()=>{pref('quality',$('quality').value);enqueue({type:'quality',profile:$('quality').value});});
 function audioLabel(text){$('audioToggle').textContent=audioOn?'音声をオフ':'音声をオン';$('audioToggle').setAttribute('aria-pressed',String(audioOn));$('audioStatus').textContent=text;}
 function stopAudio(send=true){

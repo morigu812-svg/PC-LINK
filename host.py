@@ -31,6 +31,8 @@ KEYS = {'Enter': 'enter', 'Backspace': 'backspace', 'Tab': 'tab', 'Escape': 'esc
         'ArrowUp': 'up', 'ArrowDown': 'down', 'ArrowLeft': 'left', 'ArrowRight': 'right',
         'Delete': 'delete', 'Home': 'home', 'End': 'end', 'PageUp': 'page_up', 'PageDown': 'page_down', ' ': 'space'}
 MODIFIERS = {'Ctrl': 'ctrl', 'Alt': 'alt', 'Shift': 'shift', 'Meta': 'cmd'}
+EXTRA_KEYS = {'Insert':'insert','PrintScreen':'print_screen','Pause':'pause','CapsLock':'caps_lock',
+              'NumLock':'num_lock','ScrollLock':'scroll_lock','ContextMenu':'menu'}
 
 def url_for(raw):
     p = urlsplit(raw.strip())
@@ -241,11 +243,17 @@ class Control:
                     return 'invalid'
                 if k in KEYS:
                     key = getattr(keyboard.Key, KEYS[k])
-                elif re.fullmatch(r'F(?:[1-9]|1[0-2])', k):
-                    key = getattr(keyboard.Key,k.lower())
-                elif re.fullmatch(r'[a-zA-Z0-9]',k):
-                    key = k.lower()
+                elif k in EXTRA_KEYS:
+                    key = getattr(keyboard.Key, EXTRA_KEYS[k], None)
+                elif k in MODIFIERS and not mods:
+                    key = getattr(keyboard.Key, MODIFIERS[k], None)
+                elif re.fullmatch(r'F(?:[1-9]|1[0-9]|2[0-4])', k):
+                    key = getattr(keyboard.Key,k.lower(),None)
+                elif re.fullmatch(r'[\x21-\x7e]',k):
+                    key = k.lower() if k.isalpha() else k
                 else:
+                    return 'invalid'
+                if key is None:
                     return 'invalid'
                 pressed=[]
                 cleanup_ok=True
@@ -356,7 +364,7 @@ async def run(url, password, *, notify=console_event):
                                     return
                                 def capabilities():
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True, 'cursorSync': True, 'inputAck': True, 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None}))
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None}))
                                     except Exception:
                                         pass
                                 @ch.on('open')

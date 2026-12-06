@@ -44,6 +44,8 @@ class DirectTests(unittest.IsolatedAsyncioTestCase):
         r=await self.client.post('/direct/start',headers=headers,json={})
         self.assertEqual(r.status,200)
         data=await r.json()
+        self.assertIs(data['keyboardExtended'],True)
+        self.assertIn('platform',data)
         return {**headers,'X-PC-Link-Session':data['id']}
     async def test_unauthorized_cannot_capture_or_control(self):
         self.assertEqual((await self.client.post('/direct/start',headers=self.h,json={})).status,401)

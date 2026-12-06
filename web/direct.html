@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#14171d"><title>PC-LINK — Direct HTTPS</title>
-<link rel="stylesheet" href="/assets/style.css"><script src="/assets/touchpad.js" defer></script><script src="/assets/direct.js" defer></script>
+<link rel="stylesheet" href="/assets/style.css"><script src="/assets/touchpad.js" defer></script><script src="/assets/keyboard.js" defer></script><script src="/assets/direct.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Direct HTTPS</small></div></div><div class="header-actions"><span class="tag">Preview 0.6</span><button id="logout" hidden>ログアウト</button></div></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Direct HTTPS</small></div></div><div class="header-actions"><span class="tag">Preview 0.6.1</span><button id="logout" hidden>ログアウト</button></div></header>
 <main>
 <section id="pair" class="pair"><div class="intro"><div class="eyebrow">PERSONAL REMOTE ACCESS</div><h1>自宅のPCに、<br>直接つながる。</h1><p>このサイトはPC自身から配信されています。外部中継は使用しません。</p></div>
 <form id="loginForm" class="panel" hidden><label for="password">本人用パスワード</label><input id="password" type="password" autocomplete="current-password" required maxlength="128"><button id="loginButton" type="submit" class="primary">本人認証</button></form>
@@ -17,7 +17,14 @@
 <div class="audio-row"><button id="audioToggle" type="button" aria-pressed="false" disabled>音声をオン</button><input id="audioVolume" type="range" min="0" max="100" value="100" aria-label="音量"><small id="audioStatus" role="status">音声はオフ</small></div>
 <div id="remoteSurface" class="remote-surface has-pad">
 <div class="display-column"><div class="display-size-bar" role="group" aria-label="画面サイズ">
-<label for="displaySize">画面サイズ</label><button id="sizeSmaller" type="button" aria-label="縮小">−</button><input id="displaySize" type="range" min="35" max="100" step="5" value="100"><button id="sizeLarger" type="button" aria-label="拡大">＋</button><output id="displaySizeValue">自動</output><button id="sizeAuto" aria-pressed="true">自動</button><button id="recoverInput">操作を復旧</button><button id="togglePadFull" class="pad-full-toggle">パッドを隠す</button><button id="exitFull" class="exitFull">全画面を終了</button><small id="inputStatus" class="input-status" role="status">操作通信を準備中…</small></div>
+<label for="displaySize">画面サイズ</label><button id="sizeSmaller" type="button" aria-label="縮小">−</button><input id="displaySize" type="range" min="35" max="100" step="5" value="100"><button id="sizeLarger" type="button" aria-label="拡大">＋</button><output id="displaySizeValue">自動</output><button id="sizeAuto" aria-pressed="true">自動</button><button id="recoverInput">操作を復旧</button><button id="togglePadFull" class="pad-full-toggle">パッドを隠す</button><button id="exitFull" class="exitFull">全画面を終了</button><small id="inputStatus" class="input-status" role="status">操作通信を準備中…</small><div id="fullKeyboard" class="full-keyboard" role="group" aria-label="全画面キーボード操作" hidden>
+<button id="keyboardCapture" type="button" aria-pressed="true">キーボード：PC</button>
+<select id="commandMapping" aria-label="Commandキーの割り当て"><option value="auto">⌘ 自動</option><option value="ctrl">⌘ → Ctrl</option><option value="meta">⌘ → Win/⌘</option></select>
+<button id="keyboardTextToggle" type="button" aria-expanded="false" aria-controls="keyboardTextForm">文字入力</button>
+<select id="remoteShortcut" aria-label="PCに送るキー"><option value="escape">Esc</option><option value="switch">Alt+Tab</option><option value="nexttab">Ctrl+Tab</option><option value="close">Alt+F4</option><option value="copy">Ctrl+C</option><option value="paste">Ctrl+V</option><option value="undo">Ctrl+Z</option><option value="desktop">Win+D</option><option value="task">Ctrl+Shift+Esc</option><option value="win">Win/⌘</option></select>
+<button id="sendShortcut" type="button">キー送信</button><small class="keyboard-help">iPadが予約するキーはキー送信を使用</small>
+<form id="keyboardTextForm" class="full-keyboard-text" hidden><textarea id="keyboardText" rows="2" maxlength="500" autocomplete="off" autocapitalize="off" placeholder="日本語・ソフトキーボードで入力" aria-label="PCに送る文字"></textarea><button id="sendKeyboardText" type="submit">送信</button><button id="cancelKeyboardText" type="button">閉じる</button></form>
+</div></div>
 <div class="screen-stage"><div id="screen" class="screen direct-screen" tabindex="0" aria-label="PCの画面"><img id="desktopImage" alt="PCの共有画面" draggable="false" hidden><div id="screenPlaceholder" class="placeholder">PCの画面を取得しています…</div><div id="remoteCursor" class="remote-cursor" aria-hidden="true" hidden><svg width="22" height="28" viewBox="0 0 22 28"><path d="M2 1 L2 23 L8 17 L13 26 L17 24 L12 15 L21 15 Z" fill="#fff" stroke="#12151a" stroke-width="1.5"/></svg></div></div></div></div>
 <section id="dedicatedPad" class="dedicated-pad"><div class="pad-heading"><div><strong>タッチパッド</strong><small>1本指：移動　2本指：スクロール</small></div><button id="hidePad">隠す</button></div><div id="padArea" class="pad-area" role="group" aria-label="タッチパッド"><span>指でなぞってカーソルを移動</span><small>タップでクリック · 長押しでドラッグ</small></div><div class="pad-buttons"><button id="padLeft">左クリック</button><button id="padRight">右クリック</button></div></section>
 </div>

@@ -2,6 +2,7 @@
 import asyncio
 import ipaddress
 import json
+import platform
 import re
 import secrets
 import ssl
@@ -13,7 +14,7 @@ from cryptography import x509
 from cryptography.x509.oid import ExtensionOID
 
 ROOT=Path(__file__).resolve().parent
-VERSION='0.6'
+VERSION='0.6.1'
 COOKIE='pc_link_direct'
 LEASE=15
 SESSION_MAX=1800
@@ -177,7 +178,7 @@ def make_direct_app(domain,password,*,capture_factory,control_factory,audio_fact
             current=Session(token,capture,control)
             state.session=current
             notify('sharing','本人認証済み端末に画面を共有中')
-            return web.json_response({'ok':True,'id':current.id,'cursor':control.cursor_snapshot(),'audio':audio_factory is not None})
+            return web.json_response({'ok':True,'id':current.id,'cursor':control.cursor_snapshot(),'audio':audio_factory is not None,'keyboardExtended':True,'platform':platform.system()})
     async def stop(request):
         current=state.active(request)
         if not current:return error('SESSION_ENDED',410)
@@ -269,7 +270,7 @@ def make_direct_app(domain,password,*,capture_factory,control_factory,audio_fact
         state.finish()
     app.cleanup_ctx.append(janitor)
     app.on_shutdown.append(shutdown)
-    for path,name in [('/','direct.html'),('/assets/direct.js','direct.js'),('/assets/touchpad.js','touchpad.js'),('/assets/style.css','style.css')]:
+    for path,name in [('/','direct.html'),('/assets/direct.js','direct.js'),('/assets/touchpad.js','touchpad.js'),('/assets/keyboard.js','keyboard.js'),('/assets/style.css','style.css')]:
         async def asset(request,name=name):return web.FileResponse(ROOT/'web'/name)
         app.router.add_get(path,asset)
     for path,handler in [('/auth/status',status),('/direct/frame',frame),('/direct/audio',audio)]:app.router.add_get(path,handler)

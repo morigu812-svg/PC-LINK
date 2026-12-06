@@ -66,7 +66,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         def on_capability(value):
             import json
             data=json.loads(value)
-            if data.get('type')=='capabilities' and data.get('motion') and data.get('cursorSync') and data.get('cursor')=={'x':0.4,'y':0.6}:
+            if data.get('type')=='capabilities' and data.get('motion') and data.get('cursorSync') and data.get('keyboardExtended') is True and data.get('cursor')=={'x':0.4,'y':0.6}:
                 capabilities.set()
             if data.get('type')=='input-ack' and data.get('ack')==99 and data.get('result')=='ok':
                 input_reply.set()

@@ -71,3 +71,17 @@ button:disabled{opacity:.45;cursor:default}#refreshStatus{margin:0 6px 6px 0}
 /* Direct HTTPS viewer: geometry uses the decoded JPEG rather than a video track. */
 .direct-screen img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;user-select:none;-webkit-user-select:none}
 .remote-surface.manual-display .direct-screen img{position:absolute;inset:0}
+
+/* Fullscreen keyboard controls; keep ordinary screen geometry intact. */
+.full-keyboard{display:flex;align-items:center;gap:5px;flex:1 1 100%;flex-wrap:wrap;min-width:0;border-top:1px solid var(--line);padding-top:5px}
+.full-keyboard select{font:inherit;font-size:12px;min-height:36px;min-width:0;max-width:100%;padding:4px 5px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text)}
+.display-size-bar .full-keyboard button{font-size:12px;min-height:36px;padding:4px 7px}
+.full-keyboard-text{display:flex;flex:1 1 100%;align-items:center;gap:5px;min-width:0}
+.full-keyboard-text textarea{flex:1 1 0;min-width:80px;max-height:100px;min-height:44px;resize:vertical;border-radius:8px;border:1px solid var(--line);background:#12151a;color:var(--text);padding:7px;font:inherit;font-size:16px}
+
+/* The iPad viewport overlay is not native fullscreen. Prevent scroll chaining
+   without blocking system gestures or trapping the user in the viewer. */
+html.pc-link-expanded,html.pc-link-expanded body{overflow:hidden;overscroll-behavior:none}
+.remote-surface.expanded{position:fixed;inset:0;height:100vh;height:100dvh;max-height:100dvh;overscroll-behavior:none;padding-top:max(8px,env(safe-area-inset-top));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right));padding-bottom:max(8px,env(safe-area-inset-bottom))}
+.remote-surface.expanded .screen,.remote-surface.expanded .pad-area{touch-action:none;overscroll-behavior:none}
+.keyboard-help{font-size:10px;color:var(--muted)}

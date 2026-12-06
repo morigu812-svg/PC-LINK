@@ -13,7 +13,7 @@ from aiohttp import web, WSMsgType
 
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger('pc_link')
-VERSION = '0.5.4'
+VERSION = '0.6.1'
 COOKIE = 'pc_link_session'
 COOKIE_TTL = 30 * 86400
 SESSION_TTL = 1800
@@ -460,6 +460,8 @@ async def javascript(request):
     return web.FileResponse(ROOT/'web'/'app.js')
 async def touchpad(request):
     return web.FileResponse(ROOT/'web'/'touchpad.js')
+async def keyboard_script(request):
+    return web.FileResponse(ROOT/'web'/'keyboard.js')
 async def stylesheet(request):
     return web.FileResponse(ROOT/'web'/'style.css')
 async def health(request):
@@ -485,7 +487,7 @@ def make_app(password=None):
         LOG.info('PC-LINK %s: owner authentication configured=%s',VERSION,app['state'].configured)
     app.cleanup_ctx.append(lifecycle)
     app.on_shutdown.append(shutdown)
-    for path,handler in [('/',page),('/assets/app.js',javascript),('/assets/touchpad.js',touchpad),('/assets/style.css',stylesheet),('/health',health),('/config',config),('/auth/status',auth_status),('/ws',websocket)]:
+    for path,handler in [('/',page),('/assets/app.js',javascript),('/assets/touchpad.js',touchpad),('/assets/keyboard.js',keyboard_script),('/assets/style.css',stylesheet),('/health',health),('/config',config),('/auth/status',auth_status),('/ws',websocket)]:
         app.router.add_get(path,handler)
     app.router.add_post('/auth/login',login)
     app.router.add_post('/auth/logout',logout)
