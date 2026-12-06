@@ -26,7 +26,7 @@
 </section>
 <section id="workspace" hidden>
 <div class="session-head"><div><span id="connectionDot" class="dot"></span><strong id="sessionStatus">接続準備中</strong><div id="streamStats" class="stream-stats" aria-label="映像の計測値"></div></div><button id="disconnect" class="danger">切断</button></div>
-<div class="quality-row"><label for="quality">画質</label><select id="quality"><option value="auto">自動（推奨）</option><option value="smooth">速度優先 · 720p / 30fps</option><option value="fluid">滑らか · 720p / 60fps</option><option value="balanced">高画質 · 1080p / 30fps</option><option value="detail">文字重視 · 1080p / 20fps</option></select><small id="qualityNote">映像の解像度と速度を選択できます。</small></div>
+<div class="quality-row"><label for="quality">画質</label><select id="quality"><option value="auto">自動（推奨）</option><option value="smooth">速度優先 · 720p / 30fps</option><option value="fluid">滑らか · 720p / 60fps</option><option value="balanced">高画質 · 1080p / 30fps</option><option value="highfluid">高画質・滑らか · 1080p / 60fps</option><option value="detail">文字重視 · 1080p / 20fps</option></select><small id="qualityNote">映像の解像度と速度を選択できます。</small></div>
 <div class="audio-row"><button id="audioToggle" type="button" aria-pressed="false" disabled>音声をオン</button><input id="audioVolume" aria-label="音量" type="range" min="0" max="100" value="100" hidden><small id="audioStatus" role="status">WindowsのPC音声に対応</small><audio id="remoteAudio" playsinline muted hidden></audio></div>
 <div id="remoteSurface" class="remote-surface">
 <div class="display-column">
