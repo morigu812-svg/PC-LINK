@@ -101,6 +101,8 @@ test('language switch keys are reserved for iPad native input',()=>{
 test('kana hardware keys can independently enable the Windows IME',()=>{
   for(const key of ['KanaMode','Hiragana','HiraganaKatakana'])assert(isKanaKey(event(key)));
   assert(isKanaKey(event('Unidentified',{code:'Lang1'})));
+  assert(isKanaKey(event('かな',{code:'Lang1'})));
+  assert(isKanaKey(event('Lang1')));
   for(const key of ['Eisu','Globe','CapsLock',' '])assert(!isKanaKey(event(key)));
 });
 test('cancelled composition and disconnected field cannot send unconfirmed text',()=>{
@@ -134,3 +136,4 @@ test('compositionend data wins over stale preedit and late final input is not du
   ime.start();field.value='日本';ime.end({data:'日本'});tick();
   assert.deepEqual(sent.map(p=>p.text),['日本','日本']);
 });
+
