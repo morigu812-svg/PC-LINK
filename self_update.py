@@ -82,6 +82,7 @@ try {
   Move-Item -LiteralPath $Target -Destination $backup
   try { Move-Item -LiteralPath $Staged -Destination $Target }
   catch { Move-Item -LiteralPath $backup -Destination $Target; throw }
+  $env:PYINSTALLER_RESET_ENVIRONMENT = '1'
   Start-Process -FilePath $Target
 } catch {
   Add-Type -AssemblyName System.Windows.Forms
@@ -102,4 +103,5 @@ def start_installer(staged, current_exe):
     script.write_text(UPDATER, encoding='utf-8-sig')
     subprocess.Popen(['powershell.exe', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
                       '-ExecutionPolicy', 'Bypass', '-File', str(script), str(os.getpid()),
-                      str(target), str(staged)], creationflags=subprocess.CREATE_NO_WINDOW)
+                      str(target), str(staged)], creationflags=subprocess.CREATE_NO_WINDOW,
+                      env={**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'})
