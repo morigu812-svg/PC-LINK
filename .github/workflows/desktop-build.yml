@@ -169,7 +169,7 @@ jobs:
           fi
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           {
-            echo "Experimental PC-LINK 0.6.2 packages."
+            echo "Experimental PC-LINK 0.6.3 packages."
             echo
             echo "Available packages passed the platform tests and packaged startup checks:"
             printf -- '- %s\n' "${assets[@]}"
@@ -182,4 +182,4 @@ jobs:
             echo
             echo "Real-device remote-control testing is still required. Windows executables are unsigned; macOS applications are ad-hoc signed and not notarized. First-time owner authentication is required."
           } > release-notes.md
-          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "${assets[@]}" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK 0.6.2 Preview ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md
+          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "${assets[@]}" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK 0.6.3 Preview ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md

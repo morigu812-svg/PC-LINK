@@ -11,7 +11,7 @@
 <script src="/assets/app.js" defer></script>
 </head>
 <body>
-<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.6.2</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.6.3</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
 <main>
 <section id="pair" class="pair">
 <div class="intro"><div class="eyebrow">PERSONAL REMOTE ACCESS</div><h1>あなたのPCを、<br>手元から。</h1><p>本人認証後、PCアプリが待機中なら自動的に接続します。接続コードは不要です。</p><p><a href="https://github.com/morigu812-svg/PC-LINK/releases" target="_blank" rel="noopener noreferrer">PC専用アプリ</a> · <a href="https://github.com/morigu812-svg/PC-LINK#初回設定" target="_blank" rel="noopener noreferrer">初回設定</a></p></div>
@@ -43,13 +43,13 @@
 <button id="keyboardCapture" type="button" aria-pressed="true">キーボード：PC</button>
 <select id="commandMapping" aria-label="Commandキーの割り当て"><option value="auto">⌘ 自動</option><option value="ctrl">⌘ → Ctrl</option><option value="meta">⌘ → Win/⌘</option></select>
 <button id="keyboardTextToggle" type="button" aria-expanded="false" aria-controls="keyboardTextForm">文字入力</button>
-<select id="remoteShortcut" aria-label="PCに送るキー"><option value="escape">Esc</option><option value="switch">Alt+Tab</option><option value="nexttab">Ctrl+Tab</option><option value="close">Alt+F4</option><option value="copy">Ctrl+C</option><option value="paste">Ctrl+V</option><option value="undo">Ctrl+Z</option><option value="desktop">Win+D</option><option value="task">Ctrl+Shift+Esc</option><option value="win">Win/⌘</option></select>
-<button id="sendShortcut" type="button">キー送信</button><small class="keyboard-help">iPadが予約するキーはキー送信を使用</small>
+<select id="remoteShortcut" aria-label="PCに送るキー"><option value="escape">Esc</option><option value="switch">Alt+Tab</option><option value="nexttab">Ctrl+Tab</option><option value="close">Alt+F4</option><option value="copy">Ctrl+C</option><option value="paste">Ctrl+V</option><option value="undo">Ctrl+Z</option><option value="desktop">Win+D</option><option value="task">Ctrl+Shift+Esc</option><option value="win">Win/⌘</option><option value="language">PC側の入力言語切替</option></select>
+<button id="sendShortcut" type="button">キー送信</button><small class="keyboard-help">iPadの入力言語に連動・スペース変換対応。予約キーはキー送信を使用</small>
 <form id="keyboardTextForm" class="full-keyboard-text" hidden><textarea id="keyboardText" rows="2" maxlength="500" autocomplete="off" autocapitalize="off" placeholder="日本語・ソフトキーボードで入力" aria-label="PCに送る文字"></textarea><button id="sendKeyboardText" type="submit">送信</button><button id="cancelKeyboardText" type="button">閉じる</button></form>
 </div>
   </div>
 <div class="screen-stage">
-<div id="screen" class="screen" tabindex="0" aria-label="リモート画面。操作モードを選択してタップします。"><video id="video" autoplay playsinline muted></video><div id="screenPlaceholder" class="placeholder">PCの画面を待っています…</div><button id="playVideo" type="button" class="playVideo" hidden>映像を再生</button><div id="remoteCursor" class="remote-cursor" aria-hidden="true" hidden><svg width="22" height="28" viewBox="0 0 22 28"><path d="M2 1 L2 23 L8 17 L13 26 L17 24 L12 15 L21 15 Z" fill="#fff" stroke="#12151a" stroke-width="1.5" stroke-linejoin="round"/></svg></div><div id="padHint" class="pad-hint" hidden>タッチパッド · 1本指で移動、2本指でスクロール</div></div>
+<div id="screen" class="screen" tabindex="0" aria-label="リモート画面。操作モードを選択してタップします。"><video id="video" autoplay playsinline muted></video><textarea id="nativeKeyboardInput" class="native-keyboard-input" rows="1" maxlength="500" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="iPadの入力言語に連動するPC文字入力" placeholder="変換中の文字" hidden></textarea><div id="screenPlaceholder" class="placeholder">PCの画面を待っています…</div><button id="playVideo" type="button" class="playVideo" hidden>映像を再生</button><div id="remoteCursor" class="remote-cursor" aria-hidden="true" hidden><svg width="22" height="28" viewBox="0 0 22 28"><path d="M2 1 L2 23 L8 17 L13 26 L17 24 L12 15 L21 15 Z" fill="#fff" stroke="#12151a" stroke-width="1.5" stroke-linejoin="round"/></svg></div><div id="padHint" class="pad-hint" hidden>タッチパッド · 1本指で移動、2本指でスクロール</div></div>
 </div>
 </div>
 <section id="dedicatedPad" class="dedicated-pad" aria-label="独立タッチパッド">

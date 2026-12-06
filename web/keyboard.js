@@ -52,6 +52,77 @@
   function shouldForward({full,enabled,ready,hidden,localEditor}) {
     return full&&enabled&&ready&&!hidden&&!localEditor;
   }
+  // Let iPadOS select its own keyboard. Do not turn Ctrl+Space, Globe or
+  // Japanese language keys into remote shortcuts in native text mode.
+  function isLanguageSwitch(e){
+    return (e.ctrlKey&&!e.altKey&&!e.metaKey&&(e.key===' '||e.key==='Spacebar'||e.code==='Space'))||
+      ['Globe','LanguageSwitch','Lang1','Lang2','Lang3','Lang4','Lang5','KanaMode','KanjiMode','HangulMode','HanjaMode','Eisu','Hiragana','Katakana','HiraganaKatakana','ZenkakuHankaku','Convert','NonConvert','CapsLock','ModeChange'].includes(e.key)||
+      /^Lang[1-5]$/.test(e.code||'');
+  }
+  // The field is a real editable control so the browser can run its native
+  // IME. Only confirmed text is transmitted; candidate text stays local.
+  class NativeIme {
+    constructor({field,active,send,schedule=fn=>setTimeout(fn,0),cancel=clearTimeout,clock=()=>performance.now()}){
+      this.field=field;this.active=active;this.send=send;this.schedule=schedule;this.cancelTimer=cancel;this.clock=clock;
+      this.composing=false;this.endedAt=-Infinity;this.timer=null;this.finalText=null;this.lastFinal=null;
+    }
+    visual(on){this.field.classList.toggle('composing',on);}
+    cancelPending(){if(this.timer!==null)this.cancelTimer(this.timer);this.timer=null;}
+    clear(){this.cancelPending();this.composing=false;this.endedAt=-Infinity;this.finalText=null;this.lastFinal=null;this.field.value='';this.visual(false);}
+    start(){
+      if(!this.active())return;
+      if(!this.composing)this.flush();
+      this.composing=true;this.endedAt=-Infinity;this.lastFinal=null;this.visual(true);
+    }
+    end(e){
+      if(!this.active()||!this.composing)return;
+      this.composing=false;this.endedAt=this.clock();this.visual(false);
+      // An empty compositionend is cancellation, not a confirmed string.
+      if(e.data===''){this.cancelPending();this.finalText=null;this.field.value='';return;}
+      this.finalText=typeof e.data==='string'?e.data:null;
+      this.defer();
+    }
+    input(e){
+      if(!this.active())return;
+      if(this.composing||e.isComposing)return;
+      // A few WebKit versions deliver a final input event after the scheduled
+      // flush. Never send the same composition twice.
+      if(this.finalText===null&&this.lastFinal!==null&&this.clock()-this.endedAt<150&&
+        ['insertFromComposition','insertCompositionText'].includes(e.inputType)&&
+        this.field.value===this.lastFinal){
+        this.field.value='';return;
+      }
+      this.defer();
+    }
+    defer(){
+      this.cancelPending();
+      this.timer=this.schedule(()=>{this.timer=null;this.flush();});
+    }
+    flush(){
+      this.cancelPending();
+      if(!this.active()||this.composing)return false;
+      // compositionend.data is the authoritative confirmed value if a browser
+      // has not yet updated the editable field when compositionend fires.
+      const text=this.finalText??this.field.value;
+      if(this.finalText!==null)this.lastFinal=this.finalText;
+      this.finalText=null;
+      if(!text)return true;
+      // Don't retry an uncertain transmission. Split at Unicode code points.
+      this.field.value='';
+      const chars=Array.from(text);
+      for(let i=0;i<chars.length;i+=250){
+        if(!this.send({type:'text',text:chars.slice(i,i+250).join(''),committed:true}))return false;
+      }
+      return true;
+    }
+    holdsKey(e){
+      return this.composing||e.isComposing||e.keyCode===229||['Process','Dead','Unidentified','Compose'].includes(e.key);
+    }
+    suppressConfirm(e){
+      // Safari may emit the confirming Enter key after compositionend.
+      return e.key==='Enter'&&this.clock()-this.endedAt<90;
+    }
+  }
   const shortcuts={
     escape:{key:'Escape',mods:[]},
     switch:{key:'Tab',mods:['Alt']},
@@ -67,14 +138,23 @@
   function install({surface,screen,canSend,send,extended=()=>false,hostPlatform=()=>'',report=()=>{}}){
     const $=id=>document.getElementById(id);
     const bar=$('fullKeyboard'),toggle=$('keyboardCapture'),mapping=$('commandMapping'),textButton=$('keyboardTextToggle'),
-      textForm=$('keyboardTextForm'),textField=$('keyboardText'),shortcut=$('remoteShortcut'),shortcutSend=$('sendShortcut');
+      textForm=$('keyboardTextForm'),textField=$('keyboardText'),shortcut=$('remoteShortcut'),shortcutSend=$('sendShortcut'),nativeField=$('nativeKeyboardInput');
     let enabled=true,wasFull=false,wasReady=false,composing=false;
     const captured=new Set();
     const full=()=>document.fullscreenElement===surface||document.webkitFullscreenElement===surface||surface.classList.contains('expanded');
     const mode=()=>mapping.value==='auto'?(hostPlatform()==='Darwin'?'meta':'ctrl'):mapping.value;
+    const nativeActive=()=>full()&&enabled&&canSend()&&!document.hidden&&textForm.hidden&&!nativeField.hidden&&document.activeElement===nativeField;
+    const ime=new NativeIme({field:nativeField,active:nativeActive,send:dispatch});
+    nativeField.addEventListener('compositionstart',()=>ime.start());
+    nativeField.addEventListener('compositionend',e=>ime.end(e));
+    nativeField.addEventListener('input',e=>ime.input(e));
+    nativeField.addEventListener('blur',()=>ime.clear());
+    // If focus moves to another page control, a later remote click refocuses
+    // the native field rather than starting a second composition session.
     function focusScreen(){
       if(full()&&enabled&&canSend()&&textForm.hidden&&!document.hidden){
-        try{screen.focus({preventScroll:true});}catch{try{screen.focus();}catch{}}
+        nativeField.hidden=false;
+        if(document.activeElement!==nativeField){try{nativeField.focus({preventScroll:true});}catch{try{nativeField.focus();}catch{}}}
       }
     }
     function closeText(){
@@ -83,6 +163,8 @@
     function update(){
       const now=full(),ready=canSend()&&!document.hidden;
       bar.hidden=!now;
+      const nativeOn=now&&ready&&enabled&&textForm.hidden;
+      if(!nativeOn){ime.clear();nativeField.hidden=true;}else nativeField.hidden=false;
       toggle.textContent=enabled?'キーボード：PC':'キーボード：iPad';
       toggle.setAttribute('aria-pressed',String(enabled));
       textButton.disabled=!ready;mapping.disabled=!ready;shortcut.disabled=!ready;shortcutSend.disabled=!ready;
@@ -105,7 +187,24 @@
       e.stopPropagation();
     }
     window.addEventListener('keydown',e=>{
-      if(e.defaultPrevented||!shouldForward({full:full(),enabled,ready:canSend(),hidden:document.hidden,localEditor:isLocalEditor(e.target)||isLocalEditor(document.activeElement)}))return;
+      const native=e.target===nativeField&&nativeActive();
+      if(e.defaultPrevented||!shouldForward({full:full(),enabled,ready:canSend(),hidden:document.hidden,localEditor:!native&&(isLocalEditor(e.target)||isLocalEditor(document.activeElement))}))return;
+      if(native){
+        // Never consume space, Enter, arrows or backspace while IME is composing.
+        if(isLanguageSwitch(e))return;
+        if(!ime.composing&&ime.suppressConfirm(e)){cancel(e);return;}
+        if(ime.holdsKey(e))return;
+        if(['Control','Alt','Shift','Meta'].includes(e.key))return;
+        const packet=keyPacket(e,{mapping:mode(),extended:extended()});
+        // Printable keys must reach the editable field: it will send the actual
+        // input event, including the selected language and keyboard layout.
+        if(!packet||packet.type==='text')return;
+        cancel(e);
+        if(!ime.flush())return;
+        if(e.code)captured.add(e.code);
+        dispatch(packet);
+        return;
+      }
       if(['Control','Alt','Shift','Meta'].includes(e.key)&&!e.isComposing){cancel(e);return;}
       const packet=keyPacket(e,{mapping:mode(),extended:extended()});
       if(!packet)return;
@@ -115,14 +214,14 @@
     },true);
     window.addEventListener('keyup',e=>{
       const known=e.code&&captured.delete(e.code);
-      if(known&&full()&&enabled&&!isLocalEditor(e.target)&&!isLocalEditor(document.activeElement))cancel(e);
+      if(known&&full()&&enabled&&(e.target===nativeField||!isLocalEditor(e.target)&&!isLocalEditor(document.activeElement)))cancel(e);
     },true);
-    window.addEventListener('blur',()=>captured.clear());
+    window.addEventListener('blur',()=>{captured.clear();ime.clear();});
     document.addEventListener('visibilitychange',update);
     for(const event of ['fullscreenchange','webkitfullscreenchange'])document.addEventListener(event,update);
     toggle.addEventListener('click',()=>{
       enabled=!enabled;captured.clear();
-      if(!enabled)closeText();
+      if(!enabled){ime.clear();nativeField.blur();closeText();}
       update();if(enabled)focusScreen();
     });
     try{const value=localStorage.getItem('pc-link-command-mapping');if(['auto','ctrl','meta'].includes(value))mapping.value=value;}catch{}
@@ -130,6 +229,7 @@
     textButton.addEventListener('click',()=>{
       if(!full()||!canSend())return;
       if(!textForm.hidden){closeText();focusScreen();return;}
+      ime.clear();nativeField.blur();nativeField.hidden=true;
       textForm.hidden=false;textButton.setAttribute('aria-expanded','true');
       // A user gesture is required to open the iPad software keyboard.
       textField.focus();
@@ -138,12 +238,12 @@
     textField.addEventListener('compositionend',()=>{composing=false;});
     textForm.addEventListener('submit',e=>{
       e.preventDefault();if(!full()||composing||!textField.value)return;
-      if(dispatch({type:'text',text:textField.value})){closeText();focusScreen();}
+      if(dispatch({type:'text',text:textField.value,committed:true})){closeText();focusScreen();}
     });
     $('cancelKeyboardText').addEventListener('click',()=>{closeText();focusScreen();});
     shortcutSend.addEventListener('click',()=>{
       if(!full()||!canSend())return;
-      const item=shortcuts[shortcut.value];if(!item)return;
+      const item=shortcut.value==='language'?{key:' ',mods:[hostPlatform()==='Darwin'?'Ctrl':'Meta']}:shortcuts[shortcut.value];if(!item)return;
       if(shortcut.value==='win'&&!extended()){report('Windowsキー単独の送信には新しいPCアプリが必要です。');return;}
       dispatch({type:'key',key:item.key,mods:[...item.mods]});focusScreen();
     });
@@ -153,17 +253,24 @@
       const packet=keyPacket(e,{mapping:mode(),extended:extended()});
       if(packet){cancel(e);dispatch(packet);}
     });
+    // Finish a confirmed buffer before a pointer action can change the remote target.
+    // Unconfirmed text is discarded on target change rather than sent into another app.
+    for(const area of [screen,$('padArea')]){
+      const beforePointer=()=>{if(!nativeActive())return;if(ime.composing){ime.clear();nativeField.blur();}else ime.flush();};
+      area.addEventListener('pointerdown',beforePointer,true);
+      area.addEventListener('touchstart',beforePointer,{capture:true,passive:true});
+    }
     // Recover focus after a user taps the remote picture or pad (not local settings).
     for(const area of [screen,$('padArea')]){
       area.addEventListener('pointerup',()=>{if(textForm.hidden)focusScreen();});
       area.addEventListener('touchend',()=>{if(textForm.hidden)focusScreen();},{passive:true});
     }
-    return {update,focusScreen,reset:()=>{captured.clear();closeText();update();}};
+    return {update,focusScreen,reset:()=>{captured.clear();ime.clear();closeText();update();}};
   }
   function prefersInPageFullscreen(nav){
     return Number(nav?.maxTouchPoints)>0||/iPad|iPhone|iPod|Android/i.test(nav?.userAgent||'');
   }
-  const api={keyPacket,isLocalEditor,shouldForward,prefersInPageFullscreen,install};
+  const api={keyPacket,isLocalEditor,shouldForward,prefersInPageFullscreen,isLanguageSwitch,NativeIme,install};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.RemoteKeyboard=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

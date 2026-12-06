@@ -44,6 +44,31 @@ def url_for(raw):
         return 'ws://' + p.netloc + '/ws'
     raise ValueError('HTTPSのサイトURLが必要です。HTTPはローカル検証のみ。')
 
+def committed_text(controller, text):
+    """Insert confirmed text, not roman-letter keystrokes into a second IME."""
+    if platform.system() != 'Windows':
+        controller.type(text)
+        return
+    # Use the same Win32 INPUT structures used by pynput, but explicitly ask
+    # Windows for Unicode insertion even for ASCII. No clipboard mutation.
+    import ctypes
+    from pynput._util.win32 import INPUT, INPUT_union, KEYBDINPUT, SendInput
+    events = []
+    for char in text:
+        if char in '\n\t':
+            vk = 0x0D if char == '\n' else 0x09
+            events.extend((KEYBDINPUT(wVk=vk), KEYBDINPUT(wVk=vk,dwFlags=KEYBDINPUT.KEYUP)))
+        else:
+            data = char.encode('utf-16-le')
+            for i in range(0, len(data), 2):
+                unit = int.from_bytes(data[i:i+2], 'little')
+                events.extend((KEYBDINPUT(wScan=unit,dwFlags=KEYBDINPUT.UNICODE),
+                               KEYBDINPUT(wScan=unit,dwFlags=KEYBDINPUT.UNICODE|KEYBDINPUT.KEYUP)))
+    inputs = (INPUT * len(events))(*(INPUT(type=INPUT.KEYBOARD,value=INPUT_union(ki=e)) for e in events))
+    # Partial injection is not retried because some text may already be inserted.
+    if SendInput(len(inputs), inputs, ctypes.sizeof(INPUT)) != len(inputs):
+        raise OSError('confirmed text injection failed')
+
 def normalized(v):
     if type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1:
         raise ValueError('invalid coordinate')
@@ -235,7 +260,13 @@ class Control:
                 value = d.get('text')
                 if not isinstance(value, str) or not 0 < len(value) <= 500 or not all(c.isprintable() or c in '\n\t' for c in value):
                     return 'invalid'
-                self.keyboard.type(value)
+                committed=d.get('committed',False)
+                if type(committed) is not bool:
+                    return 'invalid'
+                if committed:
+                    committed_text(self.keyboard,value)
+                else:
+                    self.keyboard.type(value)
                 return 'ok'
             if kind == 'key':
                 k, mods = d.get('key'), d.get('mods',[])

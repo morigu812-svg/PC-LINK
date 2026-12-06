@@ -27,6 +27,37 @@ class InputTests(unittest.TestCase):
         self.assertEqual(self.control.handle('{"type":"key","key":"Meta","mods":["Ctrl"]}'),'invalid')
         self.assertEqual(self.control.handle('{"type":"key","key":"unknown","mods":[]}'),'invalid')
         k.press.assert_not_called()
+    def test_confirmed_ime_text_uses_exact_text_dispatch(self):
+        with patch.object(host,'committed_text') as insert:
+            result=self.control.handle('{"type":"text","text":"日本語 abc","committed":true}')
+            self.assertEqual(result,'ok')
+            insert.assert_called_once_with(self.keyboard.return_value,'日本語 abc')
+            self.keyboard.return_value.type.assert_not_called()
+        self.assertEqual(self.control.handle('{"type":"text","text":"abc","committed":"yes"}'),'invalid')
+        self.keyboard.return_value.type.assert_not_called()
+    def test_confirmed_text_error_is_reported_without_retry(self):
+        with patch.object(host,'committed_text',side_effect=OSError('denied')) as insert:
+            self.assertEqual(self.control.handle('{"type":"text","text":"かな","committed":true}'),'os-error')
+            insert.assert_called_once()
+    def test_committed_text_non_windows_uses_controller(self):
+        with patch.object(host.platform,'system',return_value='Darwin'):
+            host.committed_text(self.keyboard.return_value,'日本語')
+            self.keyboard.return_value.type.assert_called_once_with('日本語')
+    def test_windows_unicode_packets_are_not_reinterpreted_as_letters(self):
+        import sys
+        if sys.platform!='win32':
+            self.skipTest('Windows INPUT structures only')
+        from pynput._util import win32
+        with patch.object(win32,'SendInput') as send:
+            def inspect(n,arr,size):
+                self.assertEqual(n,8)
+                self.assertEqual([x.value.ki.wVk for x in arr],[0]*8)
+                self.assertEqual([x.value.ki.wScan for x in arr],[65,65,0x65e5,0x65e5,0xd83d,0xd83d,0xde00,0xde00])
+                self.assertEqual([x.value.ki.dwFlags for x in arr],[4,6]*4)
+                return n
+            send.side_effect=inspect
+            host.committed_text(self.keyboard.return_value,'A日😀')
+            send.assert_called_once()
     def test_invalid_pointer_ignored(self):
         self.control.handle('{"type":"click","button":"left","x":2,"y":0.5}')
         self.mouse.return_value.click.assert_not_called()

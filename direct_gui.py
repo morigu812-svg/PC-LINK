@@ -18,7 +18,7 @@ CONFIG=Path.home()/'.pc-link'/'direct.json'
 class DirectWindow:
     def __init__(self,root):
         self.root=root;self.events=queue.Queue();self.worker=None;self.cancel=None;self.closing=False
-        root.title('PC-LINK 0.6.2 — 自前HTTPS');root.geometry('600x540');root.minsize(480,500)
+        root.title('PC-LINK 0.6.3 — 自前HTTPS');root.geometry('600x540');root.minsize(480,500)
         root.protocol('WM_DELETE_WINDOW',self.close)
         frame=ttk.Frame(root,padding=22);frame.pack(fill='both',expand=True)
         ttk.Label(frame,text='PC-LINK　自前サーバー',font=('TkDefaultFont',19,'bold')).pack(anchor='w')

@@ -55,3 +55,67 @@ test('capture is scoped to fullscreen connected foreground and not local editors
   assert(isLocalEditor({closest:()=>({})}));
   assert(!isLocalEditor({closest:()=>null}));
 });
+
+const {NativeIme,isLanguageSwitch}=require('../web/keyboard.js');
+function imeSetup(){
+  const field={value:'',classList:{toggle(){}}},sent=[],jobs=new Map();let now=0,seq=0,active=true;
+  const ime=new NativeIme({field,active:()=>active,send:p=>{sent.push(p);return true;},schedule:fn=>{jobs.set(++seq,fn);return seq;},cancel:id=>jobs.delete(id),clock:()=>now});
+  function tick(ms=0){now+=ms;for(const [id,fn] of [...jobs]){jobs.delete(id);fn();}}
+  return {field,sent,ime,tick,setActive:v=>{active=v;}};
+}
+test('iPad IME keeps preedit local and sends only one confirmed Japanese string',()=>{
+  const {ime,field,sent,tick}=imeSetup();
+  ime.start();field.value='にほんご';ime.input({isComposing:true});tick(20);
+  assert(ime.holdsKey(event(' ')));assert(ime.holdsKey(event('ArrowDown')));
+  assert.deepEqual(sent,[]);
+  field.value='日本語';ime.input({isComposing:true});ime.end({data:'日本語'});
+  ime.input({isComposing:false});tick();
+  assert.deepEqual(sent,[{type:'text',text:'日本語',committed:true}]);
+  assert.equal(field.value,'');assert(ime.suppressConfirm(event('Enter')));
+  tick(100);assert(!ime.suppressConfirm(event('Enter')));
+});
+test('switching languages naturally changes the committed input',()=>{
+  const {ime,field,sent,tick}=imeSetup();
+  field.value='hello';ime.input({});tick();
+  ime.start();field.value='かな';ime.end({data:'かな'});tick();
+  field.value=' ';ime.input({});tick();
+  assert.deepEqual(sent.map(p=>p.text),['hello','かな',' ']);
+});
+test('language switch keys are reserved for iPad native input',()=>{
+  assert(isLanguageSwitch(event(' ',{ctrlKey:true,code:'Space'})));
+  assert(isLanguageSwitch(event('KanaMode')));assert(isLanguageSwitch(event('Eisu')));
+  assert(isLanguageSwitch(event('Unidentified',{code:'Lang1'})));
+  assert(isLanguageSwitch(event('Globe')));assert(isLanguageSwitch(event('CapsLock')));
+  assert(!isLanguageSwitch(event(' ')));assert(!isLanguageSwitch(event('c',{ctrlKey:true})));
+  assert(!isLanguageSwitch(event(' ',{metaKey:true})));
+});
+test('cancelled composition and disconnected field cannot send unconfirmed text',()=>{
+  const {ime,field,sent,tick,setActive}=imeSetup();
+  ime.start();field.value='未確定';ime.end({data:''});tick();
+  assert.deepEqual(sent,[]);
+  ime.start();field.value='変換中';ime.clear();ime.end({data:'変換中'});tick();
+  assert.deepEqual(sent,[]);
+  field.value='old';ime.input({});setActive(false);tick();assert.deepEqual(sent,[]);
+});
+test('committed text is sent before subsequent remote shortcut and split safely',()=>{
+  const {ime,field,sent,tick}=imeSetup();
+  field.value='😀'.repeat(251);ime.input({});assert(ime.flush());tick();
+  assert.equal(sent.length,2);assert.equal(Array.from(sent[0].text).length,250);assert.equal(sent[1].text,'😀');
+});
+test('both viewer pages provide a real editable native input field',()=>{
+  for(const file of ['index.html','direct.html']){
+    const html=fs.readFileSync(path.join(__dirname,'../web',file),'utf8');
+    assert.match(html,/<textarea id="nativeKeyboardInput"[^>]+>/);
+    assert.match(html,/<option value="language">/);
+  }
+});
+
+test('compositionend data wins over stale preedit and late final input is not duplicated',()=>{
+  const {ime,field,sent,tick}=imeSetup();
+  ime.start();field.value='にほん';ime.end({data:'日本'});tick();
+  assert.deepEqual(sent.map(p=>p.text),['日本']);
+  field.value='日本';ime.input({inputType:'insertFromComposition'});tick();
+  assert.deepEqual(sent.map(p=>p.text),['日本']);
+  ime.start();field.value='日本';ime.end({data:'日本'});tick();
+  assert.deepEqual(sent.map(p=>p.text),['日本','日本']);
+});
