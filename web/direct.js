@@ -290,6 +290,7 @@ function showPad(value,save=true){resetGesture();padVisible=value;$('dedicatedPa
 for(const k of ['togglePad','togglePadFull'])$(k).addEventListener('click',()=>showPad(!padVisible,!fullscreenControls?.active()));$('hidePad').addEventListener('click',()=>showPad(false,!fullscreenControls?.active()));
 for(const [k,b] of [['padLeft','left'],['padRight','right']])$(k).addEventListener('click',()=>{resetGesture();click(b);});
 $('recoverInput').addEventListener('click',()=>{if(!id)return;resetGesture();chooseMode('tap');note('操作状態をリセットしました。');});
+$('reloadPage').addEventListener('click',()=>window.location.reload());
 function applySize(n,m){resetGesture();size=TouchpadGesture.displaySize(n);manual=m;surface.classList.toggle('manual-display',m);surface.style.setProperty('--display-size',size+'%');$('displaySize').value=String(size);$('displaySizeValue').textContent=m?size+'%':'自動';$('sizeAuto').setAttribute('aria-pressed',String(!m));pref('size',m?size:'auto');drawCursor();}
 $('displaySize').addEventListener('input',()=>applySize($('displaySize').value,true));
 $('sizeSmaller').addEventListener('click',()=>applySize(size-5,true));$('sizeLarger').addEventListener('click',()=>applySize(size+5,true));$('sizeAuto').addEventListener('click',()=>applySize(100,false));
@@ -366,3 +367,4 @@ window.addEventListener('pagehide',()=>end());
   try{const data=await request('/auth/status',{session:null});authenticated=data.authenticated===true;renderAuth();if(authenticated)connect();else say('本人用パスワードを入力してください。');}
   catch{say('PCのHTTPSサーバーに接続できません。');}
 })();
+
