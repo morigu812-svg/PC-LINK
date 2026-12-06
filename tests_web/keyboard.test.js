@@ -31,8 +31,9 @@ test('PC IME mode forwards roman keys, space and conversion keys immediately',()
   assert.deepEqual(realtimeKeyPacket(event(' ',{code:'Space'})),{type:'key',key:' ',mods:[]});
   assert.deepEqual(realtimeKeyPacket(event('Backspace',{code:'Backspace'})),{type:'key',key:'Backspace',mods:[]});
   assert.deepEqual(realtimeKeyPacket(event('Enter',{code:'Enter'})),{type:'key',key:'Enter',mods:[]});
-  assert.deepEqual(realtimeKeyPacket(event('あ',{code:'KeyA'})),{type:'text',text:'あ'});
-  assert.equal(realtimeKeyPacket(event('Process',{keyCode:229,code:'KeyA'})),null);
+  assert.deepEqual(realtimeKeyPacket(event('あ',{code:'KeyA'})),{type:'key',key:'a',mods:[]});
+  assert.deepEqual(realtimeKeyPacket(event('Process',{keyCode:229,isComposing:true,code:'KeyA'})),{type:'key',key:'a',mods:[]});
+  assert.deepEqual(realtimeKeyPacket(event('Process',{keyCode:229,code:'Space'})),{type:'key',key:' ',mods:[]});
 });
 test('iPad Command maps to Windows Ctrl or Mac Meta',()=>{
   assert.deepEqual(keyPacket(event('c',{metaKey:true,code:'KeyC'})),{type:'key',key:'c',mods:['Ctrl']});
