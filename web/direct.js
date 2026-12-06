@@ -202,7 +202,7 @@ function down(e,area){
     if(contact||pad.points.size)return false;
     const p=point(e.clientX,e.clientY);if(!p)return false;
     e.preventDefault();cursor=p;drawCursor();
-    contact={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,moved:false,right:e.button===2||mode==='right',drag:false};
+    contact={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,moved:false,right:e.button===2||mode==='right',drag:false,mouse:e.pointerType==='mouse'};
     if(e.pointerType==='mouse'||mode==='drag'&&!contact.right){
       contact.drag=enqueue({type:'down',button:contact.right?'right':'left',...p});
       if(!contact.drag){contact=null;return false;}
@@ -260,6 +260,7 @@ for(const area of [screen,padArea]){
 }
 window.addEventListener('pointermove',pointerOnly(motion),true);
 window.addEventListener('pointerup',pointerOnly(up),true);
+setInterval(()=>{if(contact?.mouse&&contact.drag&&ready)enqueue({type:'hold'});},2000);
 window.addEventListener('pointercancel',pointerOnly(cancelPointer),true);
 screen.addEventListener('pointermove',pointerOnly(e=>{if(ready&&e.pointerType==='mouse'&&!e.buttons&&!contact&&!pad.points.size&&!directTouch.points.size)move(point(e.clientX,e.clientY));}));
 if(nativeTouch){
