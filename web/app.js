@@ -87,7 +87,7 @@ const qualitySelector=$('quality');
 let motionSupported=false,qualitySupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
   const pref=localStorage.getItem('pc-link-quality');
-  if(['auto','smooth','fluid','balanced','detail'].includes(pref))qualitySelector.value=pref;
+  if(['auto','smooth','fluid','balanced','highfluid','detail'].includes(pref))qualitySelector.value=pref;
 }catch{}
 function applyQuality(profile){
   if(!qualitySupported||dc?.readyState!=='open')return;
@@ -336,7 +336,8 @@ async function startRtc(g){
         qualityProfiles=Array.isArray(data.quality)?data.quality:[];
         qualitySupported=qualityProfiles.includes('balanced');
         qualitySelector.querySelector('[value="fluid"]').disabled=!qualityProfiles.includes('fluid');
-        if(qualitySelector.value==='fluid'&&!qualityProfiles.includes('fluid'))qualitySelector.value='balanced';
+        qualitySelector.querySelector('[value="highfluid"]').disabled=!qualityProfiles.includes('highfluid');
+        if(['fluid','highfluid'].includes(qualitySelector.value)&&!qualityProfiles.includes(qualitySelector.value))qualitySelector.value='balanced';
         motionSupported=data.motion===true;
         audioCap=data.audio===true;renderAudio();
         cursorSupported=data.cursorSync===true;
@@ -974,3 +975,4 @@ window.addEventListener('pagehide',()=>finish());
 window.addEventListener('pageshow',e=>{if(e.persisted)initialize();});
 
 setMode(preferredMode);setPadVisible(padVisible,false);applyDisplaySize(screenSize,manualSize,false);setInputEnabled(false);initialize();
+
