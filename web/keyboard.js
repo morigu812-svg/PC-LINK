@@ -49,6 +49,19 @@
   // Send hardware keys to the PC IME so its preedit appears on the PC at once.
   // Non-ASCII text still uses the browser's native input path when selected.
   function realtimeKeyPacket(e,options={}){
+    // Physical codes survive iPad's Japanese layout and Process/229 events.
+    const code=e.code||'';
+    const physical=/^Key[A-Z]$/.test(code)?code.slice(-1).toLowerCase():
+      /^(Digit|Numpad)[0-9]$/.test(code)?code.slice(-1):
+      code==='Space'?' ':basic.has(code)?code:punctuation[code];
+    if(physical){
+      const mods=[];
+      if(e.ctrlKey)mods.push('Ctrl');
+      if(e.altKey)mods.push('Alt');
+      if(e.shiftKey)mods.push('Shift');
+      if(e.metaKey)mods.push(options.mapping==='meta'?'Meta':'Ctrl');
+      return {type:'key',key:physical,mods:[...new Set(mods)]};
+    }
     const packet=keyPacket(e,options);
     if(!packet||packet.type==='key')return packet;
     const k=e.key==='Spacebar'?' ':e.key;
