@@ -830,8 +830,8 @@ function pointerDown(e,surface=screen){
   e.preventDefault();
   if(e.pointerType==='mouse')screen.focus({preventScroll:true});
   capturePointer(screen,e.pointerId);
-  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,drag:(mode==='drag'||(mode==='trackpad'&&e.pointerType==='mouse'))&&e.button!==2,right:e.button===2,moved:false};
-  if(pointer.drag){clearMotion();pointer.drag=send({type:'down',...p});if(!pointer.drag){pointer=null;return false;}}
+  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,drag:e.pointerType==='mouse'||mode==='drag',right:e.button===2,moved:false};
+  if(pointer.drag){clearMotion();pointer.drag=send({type:'down',button:pointer.right?'right':'left',...p});if(!pointer.drag){pointer=null;return false;}}
   else if(!pointer.right&&(mode==='move'||mode==='scroll'))send({type:'move',...p});
   return true;
 }
