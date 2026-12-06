@@ -251,6 +251,11 @@ class Control:
             if kind == 'release':
                 return 'ok' if self.release() else 'os-error'
             now = time.monotonic()
+            if kind == 'hold':
+                if not self.held:
+                    return 'ignored'
+                self.last_drag = now
+                return 'ok'
             budget = self.motion_times if kind == 'move' else self.times
             while budget and now - budget[0] >= 1:
                 budget.popleft()
