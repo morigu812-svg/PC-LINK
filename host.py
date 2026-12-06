@@ -82,12 +82,8 @@ def enable_windows_ime():
         raise OSError('IME-on key injection failed')
 
 def configure_video_encoder():
-    """Allow motion-heavy desktop video more bitrate and an optional 60 fps profile."""
-    from aiortc.codecs import h264, vpx
-    for codec, bitrate in ((h264, 8_000_000), (vpx, 6_000_000)):
-        codec.DEFAULT_BITRATE = min(3_000_000, bitrate)
-        codec.MAX_BITRATE = bitrate
-        codec.MAX_FRAME_RATE = 60
+    from video_encoder import configure
+    configure()
 
 def normalized(v):
     if type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1:
@@ -622,4 +618,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-

@@ -381,6 +381,15 @@ def main():
         assert backend.openssl_version_text()
         certificate = RTCCertificate.generateCertificate()
         assert certificate.getFingerprints()
+        import av
+        from video_encoder import configure, DesktopH264Encoder
+        configure()
+        encoder=DesktopH264Encoder()
+        frame=av.VideoFrame(1920,1080,'yuv420p')
+        for plane in frame.planes:plane.update(bytes(plane.buffer_size))
+        frame.pts=0;frame.time_base=__import__('fractions').Fraction(1,90000)
+        payloads,_=encoder.encode(frame,True)
+        assert payloads
         if platform.system()=='Windows':
             import pyaudiowpatch
             assert hasattr(pyaudiowpatch.PyAudio,'get_default_wasapi_loopback')
@@ -409,4 +418,3 @@ def main():
 
 if __name__=='__main__':
     main()
-
