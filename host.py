@@ -27,7 +27,8 @@ from system_audio import SystemAudioTrack, supported as audio_supported
 
 STUN = 'stun:stun.l.google.com:19302'
 PROFILES = {'smooth': (1280, 720, 30), 'fluid': (1280, 720, 60),
-            'balanced': (1920, 1080, 30), 'detail': (1920, 1080, 20)}
+            'balanced': (1920, 1080, 30), 'highfluid': (1920, 1080, 60),
+            'detail': (1920, 1080, 20)}
 KEYS = {'Enter': 'enter', 'Backspace': 'backspace', 'Tab': 'tab', 'Escape': 'esc',
         'ArrowUp': 'up', 'ArrowDown': 'down', 'ArrowLeft': 'left', 'ArrowRight': 'right',
         'Delete': 'delete', 'Home': 'home', 'End': 'end', 'PageUp': 'page_up', 'PageDown': 'page_down', ' ': 'space'}
@@ -597,3 +598,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
