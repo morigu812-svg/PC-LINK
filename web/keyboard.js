@@ -74,8 +74,7 @@
       /^Lang[1-5]$/.test(e.code||'');
   }
   function isKanaKey(e){
-    return ['KanaMode','Hiragana','HiraganaKatakana'].includes(e.key)||
-      (e.code==='Lang1'&&['Unidentified','Process','KanaMode','Hiragana'].includes(e.key));
+    return e.code==='Lang1'||['KanaMode','Hiragana','HiraganaKatakana','Lang1'].includes(e.key);
   }
   // The field is a real editable control so the browser can run its native
   // IME. Only confirmed text is transmitted; candidate text stays local.
@@ -215,6 +214,7 @@
         // Let iPadOS change its own layout, while independently enabling the
         // Windows IME for the remote field.
         if(hostPlatform()==='Windows'&&isKanaKey(e)&&!e.repeat){
+          if(e.code)captured.add(e.code);
           if(ime.flush())dispatch({type:'ime',mode:'kana'});
           return;
         }
@@ -233,6 +233,7 @@
         return;
       }
       if(hostPlatform()==='Windows'&&isKanaKey(e)&&!e.repeat){
+        if(e.code)captured.add(e.code);
         dispatch({type:'ime',mode:'kana'});
         return;
       }
@@ -246,6 +247,12 @@
     },true);
     window.addEventListener('keyup',e=>{
       const known=e.code&&captured.delete(e.code);
+      // Some iPadOS/Safari versions expose the hardware かな key only on keyup.
+      if(hostPlatform()==='Windows'&&isKanaKey(e)&&full()&&enabled&&canSend()&&!document.hidden&&
+        (e.target===screen||e.target===nativeField)){
+        if(!known)dispatch({type:'ime',mode:'kana'});
+        return;
+      }
       if(known&&full()&&enabled&&(e.target===nativeField||!isLocalEditor(e.target)&&!isLocalEditor(document.activeElement)))cancel(e);
     },true);
     window.addEventListener('blur',()=>{captured.clear();ime.clear();});
@@ -311,3 +318,4 @@
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.RemoteKeyboard=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
+
