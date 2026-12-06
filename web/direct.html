@@ -15,6 +15,7 @@
 <section id="workspace" hidden>
 <div class="session-head"><div><span id="connectionDot" class="dot"></span><strong id="sessionStatus">直接HTTPS</strong><div id="streamStats" class="stream-stats"></div></div><button id="disconnect" class="danger">切断</button></div>
 <div class="quality-row"><label for="quality">画質</label><select id="quality"><option value="smooth">速度優先 · 最大720p</option><option value="balanced" selected>標準 · 最大1080p</option><option value="detail">文字重視 · 最大1080p</option></select><small>PCから直接画像を受信（HTTPS）</small></div>
+<div class="quality-row"><label for="fpsLimit">FPS</label><select id="fpsLimit" aria-label="最大FPS"><option value="auto">画質の設定に合わせる</option><option value="5">5 fps</option><option value="10">10 fps</option><option value="15">15 fps</option><option value="20">20 fps</option><option value="25">25 fps</option><option value="30">30 fps</option></select><small>直接HTTPSでは最大30fpsです。</small></div>
 <div class="audio-row"><button id="audioToggle" type="button" aria-pressed="false" disabled>音声をオン</button><input id="audioVolume" type="range" min="0" max="100" value="100" aria-label="音量"><small id="audioStatus" role="status">音声はオフ</small></div>
 <div id="remoteSurface" class="remote-surface has-pad">
 <div class="display-column"><div class="display-size-bar" role="group" aria-label="画面サイズ">
