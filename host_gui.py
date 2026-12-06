@@ -1,5 +1,7 @@
 """Visible personal host; first-time opt-in, then auto-wait on application launch."""
 import asyncio
+import ctypes
+import os
 import platform
 import queue
 import sys
@@ -25,6 +27,32 @@ GREEN = '#58d6a0'
 AMBER = '#f2c36e'
 RED = '#ff9a9a'
 FONT = 'Segoe UI' if platform.system() == 'Windows' else 'Helvetica Neue'
+
+def is_windows_admin():
+    if platform.system() != 'Windows':
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+def wait_for_parent():
+    if platform.system() != 'Windows' or '--wait-parent' not in sys.argv:
+        return
+    try:
+        pid=int(sys.argv[sys.argv.index('--wait-parent')+1])
+        if pid<=0:return
+        kernel=ctypes.windll.kernel32
+        kernel.OpenProcess.argtypes=[ctypes.c_uint32,ctypes.c_bool,ctypes.c_uint32]
+        kernel.OpenProcess.restype=ctypes.c_void_p
+        kernel.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_uint32]
+        kernel.CloseHandle.argtypes=[ctypes.c_void_p]
+        handle=kernel.OpenProcess(0x00100000,False,pid)
+        if handle:
+            try:kernel.WaitForSingleObject(handle,15000)
+            finally:kernel.CloseHandle(handle)
+    except (ValueError,IndexError):
+        pass
 
 def valid_password(value):
     return isinstance(value,str) and 20 <= len(value) <= 128 and value.isascii()
@@ -58,8 +86,8 @@ class HostWindow:
         self.active_password=None
         self.store_requested=False
         root.title('PC-LINK')
-        root.geometry('580x690')
-        root.minsize(480,640)
+        root.geometry('580x740')
+        root.minsize(480,680)
         root.configure(bg=BG)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root)
@@ -119,6 +147,12 @@ class HostWindow:
             self.update_button.pack(fill='x',pady=(9,0))
             self.update_note=tk.Label(outer,text='',bg=BG,fg=MUTED,font=(FONT,10),anchor='w')
             self.update_note.pack(fill='x')
+            self.admin_button=ttk.Button(outer,text='管理者として再起動',style='Quiet.TButton',command=self.restart_as_admin,
+                state='disabled' if is_windows_admin() else 'normal')
+            self.admin_button.pack(fill='x',pady=(9,0))
+            self.admin_note=tk.Label(outer,text='管理者権限で実行中' if is_windows_admin() else 'PC側でUACの承認が必要です。',
+                bg=BG,fg=MUTED,font=(FONT,10),anchor='w')
+            self.admin_note.pack(fill='x')
         ttk.Button(outer,text='PC-LINKのWebサイトを開く',style='Quiet.TButton',command=lambda:webbrowser.open(URL)).pack(fill='x',pady=(9,0))
         ttk.Button(self.setup,text='初回設定方法を開く',style='Quiet.TButton',command=lambda:webbrowser.open('https://github.com/morigu812-svg/PC-LINK#初回設定')).pack(fill='x',pady=(6,0))
         self.forget_button=ttk.Button(outer,text='保存した認証情報を削除',style='Quiet.TButton',command=self.forget,state='disabled')
@@ -224,6 +258,21 @@ class HostWindow:
             except Exception as exc:
                 self.events.put(('update_error',f'更新できませんでした: {type(exc).__name__} {str(exc)[:100]}'))
         threading.Thread(target=worker,daemon=True).start()
+
+    def restart_as_admin(self):
+        if platform.system() != 'Windows' or is_windows_admin():
+            return
+        if not getattr(sys,'frozen',False):
+            self.admin_note.configure(text='配布版のアプリで利用できます。')
+            return
+        shell=ctypes.windll.shell32.ShellExecuteW
+        shell.argtypes=[ctypes.c_void_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_int]
+        shell.restype=ctypes.c_void_p
+        result=shell(None,'runas',sys.executable,f'--wait-parent {os.getpid()}',None,1)
+        if not result or result<=32:
+            self.admin_note.configure(text='管理者権限での起動が承認されませんでした。')
+            return
+        self.close()
 
     def stop(self):
         if self.cancel:
@@ -340,6 +389,7 @@ def main():
         assert not valid_password('short')
         return
     host.configure_platform()
+    wait_for_parent()
     root=tk.Tk()
     # Select the native credential backend instead of a fallback file store.
     try:
