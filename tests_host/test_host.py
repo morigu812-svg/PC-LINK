@@ -35,6 +35,12 @@ class InputTests(unittest.TestCase):
             self.keyboard.return_value.type.assert_not_called()
         self.assertEqual(self.control.handle('{"type":"text","text":"abc","committed":"yes"}'),'invalid')
         self.keyboard.return_value.type.assert_not_called()
+    def test_kana_mode_uses_windows_ime_on_key_only(self):
+        with patch.object(host.platform,'system',return_value='Windows'), patch.object(host,'enable_windows_ime') as enable:
+            self.assertEqual(self.control.handle('{"type":"ime","mode":"kana"}'),'ok')
+            enable.assert_called_once()
+            self.assertEqual(self.control.handle('{"type":"ime","mode":"off"}'),'invalid')
+        self.keyboard.return_value.press.assert_not_called()
     def test_confirmed_text_error_is_reported_without_retry(self):
         with patch.object(host,'committed_text',side_effect=OSError('denied')) as insert:
             self.assertEqual(self.control.handle('{"type":"text","text":"かな","committed":true}'),'os-error')
@@ -57,6 +63,20 @@ class InputTests(unittest.TestCase):
                 return n
             send.side_effect=inspect
             host.committed_text(self.keyboard.return_value,'A日😀')
+            send.assert_called_once()
+    def test_windows_kana_packet_uses_ime_on_virtual_key(self):
+        import sys
+        if sys.platform!='win32':
+            self.skipTest('Windows INPUT structures only')
+        from pynput._util import win32
+        with patch.object(win32,'SendInput') as send:
+            def inspect(n,arr,size):
+                self.assertEqual(n,2)
+                self.assertEqual([x.value.ki.wVk for x in arr],[0x16,0x16])
+                self.assertEqual([x.value.ki.dwFlags for x in arr],[0,win32.KEYBDINPUT.KEYUP])
+                return n
+            send.side_effect=inspect
+            host.enable_windows_ime()
             send.assert_called_once()
     def test_invalid_pointer_ignored(self):
         self.control.handle('{"type":"click","button":"left","x":2,"y":0.5}')
@@ -121,6 +141,14 @@ class InputTests(unittest.TestCase):
         self.mouse.return_value.click.assert_called_once_with(host.mouse.Button.left,2)
 
 class QualityTests(unittest.TestCase):
+    def test_fluid_profile_targets_60_fps_without_upscaling(self):
+        self.assertEqual(host.PROFILES['fluid'],(1280,720,60))
+        self.assertEqual(host.frame_size(1920,1080,*host.PROFILES['fluid'][:2]),(1280,720))
+    def test_encoder_limits_allow_motion_heavy_video(self):
+        from aiortc.codecs import h264, vpx
+        host.configure_video_encoder()
+        self.assertEqual((h264.DEFAULT_BITRATE,h264.MAX_BITRATE,h264.MAX_FRAME_RATE),(3_000_000,8_000_000,60))
+        self.assertEqual((vpx.DEFAULT_BITRATE,vpx.MAX_BITRATE,vpx.MAX_FRAME_RATE),(3_000_000,6_000_000,60))
     def test_frame_sizes_preserve_aspect_and_never_upscale(self):
         self.assertEqual(host.frame_size(3840,2160,1920,1080),(1920,1080))
         self.assertEqual(host.frame_size(1920,1080,1280,720),(1280,720))

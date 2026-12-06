@@ -26,7 +26,8 @@ from signaling import receive_messages
 from system_audio import SystemAudioTrack, supported as audio_supported
 
 STUN = 'stun:stun.l.google.com:19302'
-PROFILES = {'smooth': (1280, 720, 30), 'balanced': (1920, 1080, 30), 'detail': (1920, 1080, 20)}
+PROFILES = {'smooth': (1280, 720, 30), 'fluid': (1280, 720, 60),
+            'balanced': (1920, 1080, 30), 'detail': (1920, 1080, 20)}
 KEYS = {'Enter': 'enter', 'Backspace': 'backspace', 'Tab': 'tab', 'Escape': 'esc',
         'ArrowUp': 'up', 'ArrowDown': 'down', 'ArrowLeft': 'left', 'ArrowRight': 'right',
         'Delete': 'delete', 'Home': 'home', 'End': 'end', 'PageUp': 'page_up', 'PageDown': 'page_down', ' ': 'space'}
@@ -68,6 +69,24 @@ def committed_text(controller, text):
     # Partial injection is not retried because some text may already be inserted.
     if SendInput(len(inputs), inputs, ctypes.sizeof(INPUT)) != len(inputs):
         raise OSError('confirmed text injection failed')
+
+def enable_windows_ime():
+    """Send the dedicated Japanese IME-on key to the focused Windows app."""
+    import ctypes
+    from pynput._util.win32 import INPUT, INPUT_union, KEYBDINPUT, SendInput
+    key = 0x16  # VK_IME_ON: enter Hiragana mode, unlike a toggle shortcut.
+    events = (KEYBDINPUT(wVk=key), KEYBDINPUT(wVk=key, dwFlags=KEYBDINPUT.KEYUP))
+    inputs = (INPUT * 2)(*(INPUT(type=INPUT.KEYBOARD, value=INPUT_union(ki=e)) for e in events))
+    if SendInput(2, inputs, ctypes.sizeof(INPUT)) != 2:
+        raise OSError('IME-on key injection failed')
+
+def configure_video_encoder():
+    """Allow motion-heavy desktop video more bitrate and an optional 60 fps profile."""
+    from aiortc.codecs import h264, vpx
+    for codec, bitrate in ((h264, 8_000_000), (vpx, 6_000_000)):
+        codec.DEFAULT_BITRATE = min(3_000_000, bitrate)
+        codec.MAX_BITRATE = bitrate
+        codec.MAX_FRAME_RATE = 60
 
 def normalized(v):
     if type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1:
@@ -268,6 +287,11 @@ class Control:
                 else:
                     self.keyboard.type(value)
                 return 'ok'
+            if kind == 'ime':
+                if d.get('mode') != 'kana' or platform.system() != 'Windows':
+                    return 'invalid'
+                enable_windows_ime()
+                return 'ok'
             if kind == 'key':
                 k, mods = d.get('key'), d.get('mods',[])
                 if not isinstance(k,str) or not isinstance(mods,list) or len(mods)>4 or any(not isinstance(m,str) or m not in MODIFIERS for m in mods):
@@ -320,6 +344,7 @@ def console_event(kind, value):
     print(value, flush=True)
 
 async def run(url, password, *, notify=console_event):
+    configure_video_encoder()
     pc = None
     track = None
     audio_track = None

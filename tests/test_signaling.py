@@ -77,7 +77,7 @@ class PrivateTests(unittest.IsolatedAsyncioTestCase):
         data=await r.json()
         self.assertTrue(data['authenticated'])
         self.assertTrue(data['hostWaiting'])
-        self.assertEqual(data['version'],'0.6.4')
+        self.assertEqual(data['version'],'0.6.5')
     async def test_offline(self):
         v=await self.viewer(await self.login())
         self.assertEqual((await v.receive_json(timeout=4))['code'],'HOST_OFFLINE')

@@ -59,6 +59,10 @@
       ['Globe','LanguageSwitch','Lang1','Lang2','Lang3','Lang4','Lang5','KanaMode','KanjiMode','HangulMode','HanjaMode','Eisu','Hiragana','Katakana','HiraganaKatakana','ZenkakuHankaku','Convert','NonConvert','CapsLock','ModeChange'].includes(e.key)||
       /^Lang[1-5]$/.test(e.code||'');
   }
+  function isKanaKey(e){
+    return ['KanaMode','Hiragana','HiraganaKatakana'].includes(e.key)||
+      (e.code==='Lang1'&&['Unidentified','Process','KanaMode','Hiragana'].includes(e.key));
+  }
   // The field is a real editable control so the browser can run its native
   // IME. Only confirmed text is transmitted; candidate text stays local.
   class NativeIme {
@@ -191,6 +195,12 @@
       if(e.defaultPrevented||!shouldForward({full:full(),enabled,ready:canSend(),hidden:document.hidden,localEditor:!native&&(isLocalEditor(e.target)||isLocalEditor(document.activeElement))}))return;
       if(native){
         // Never consume space, Enter, arrows or backspace while IME is composing.
+        // Let iPadOS change its own layout, while independently enabling the
+        // Windows IME for the remote field.
+        if(hostPlatform()==='Windows'&&isKanaKey(e)&&!e.repeat){
+          if(ime.flush())dispatch({type:'ime',mode:'kana'});
+          return;
+        }
         if(isLanguageSwitch(e))return;
         if(!ime.composing&&ime.suppressConfirm(e)){cancel(e);return;}
         if(ime.holdsKey(e))return;
@@ -243,6 +253,10 @@
     $('cancelKeyboardText').addEventListener('click',()=>{closeText();focusScreen();});
     shortcutSend.addEventListener('click',()=>{
       if(!full()||!canSend())return;
+      if(shortcut.value==='kana'){
+        if(hostPlatform()!=='Windows'){report('PCかなはWindows専用です。');return;}
+        dispatch({type:'ime',mode:'kana'});focusScreen();return;
+      }
       const item=shortcut.value==='language'?{key:' ',mods:[hostPlatform()==='Darwin'?'Ctrl':'Meta']}:shortcuts[shortcut.value];if(!item)return;
       if(shortcut.value==='win'&&!extended()){report('Windowsキー単独の送信には新しいPCアプリが必要です。');return;}
       dispatch({type:'key',key:item.key,mods:[...item.mods]});focusScreen();
@@ -270,7 +284,7 @@
   function prefersInPageFullscreen(nav){
     return Number(nav?.maxTouchPoints)>0||/iPad|iPhone|iPod|Android/i.test(nav?.userAgent||'');
   }
-  const api={keyPacket,isLocalEditor,shouldForward,prefersInPageFullscreen,isLanguageSwitch,NativeIme,install};
+  const api={keyPacket,isLocalEditor,shouldForward,prefersInPageFullscreen,isLanguageSwitch,isKanaKey,NativeIme,install};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.RemoteKeyboard=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

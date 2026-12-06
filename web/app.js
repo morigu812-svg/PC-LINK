@@ -84,14 +84,14 @@ function requestCursor(){
 let activeTransport='websocket',pollId=null,pollAbort=null;
 const transportSelector=$('transport');
 const qualitySelector=$('quality');
-let motionSupported=false,qualitySupported=false,qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
+let motionSupported=false,qualitySupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
   const pref=localStorage.getItem('pc-link-quality');
-  if(['auto','smooth','balanced','detail'].includes(pref))qualitySelector.value=pref;
+  if(['auto','smooth','fluid','balanced','detail'].includes(pref))qualitySelector.value=pref;
 }catch{}
 function applyQuality(profile){
   if(!qualitySupported||dc?.readyState!=='open')return;
-  if(!['smooth','balanced','detail'].includes(profile))return;
+  if(!qualityProfiles.includes(profile))return;
   if(dc.bufferedAmount>4096)return;
   try{dc.send(JSON.stringify({type:'quality',profile}));qualityProfile=profile;}catch{}
 }
@@ -147,11 +147,11 @@ function updateStats(g){
       $('streamStats').textContent=parts.join(' · ')||'映像を計測中…';
       if(qualitySelector.value==='auto'&&qualitySupported&&ready&&videoReady){
         const known=Number.isFinite(loss)||Number.isFinite(buffer);
-        const poor=(Number.isFinite(loss)&&loss>.05)||(Number.isFinite(buffer)&&buffer>.18);
+        const poor=(Number.isFinite(loss)&&loss>.08)||(Number.isFinite(buffer)&&buffer>.3);
         const good=known&&!poor&&(!Number.isFinite(loss)||loss<.015)&&(!Number.isFinite(buffer)||buffer<.09);
         poorSamples=poor?poorSamples+1:0;goodSamples=good?goodSamples+1:0;
-        if(qualityProfile==='balanced'&&poorSamples>=2){applyQuality('smooth');poorSamples=goodSamples=0;}
-        else if(qualityProfile==='smooth'&&goodSamples>=6){applyQuality('balanced');poorSamples=goodSamples=0;}
+        if(qualityProfile==='balanced'&&poorSamples>=5){applyQuality('smooth');poorSamples=goodSamples=0;}
+        else if(qualityProfile==='smooth'&&goodSamples>=4){applyQuality('balanced');poorSamples=goodSamples=0;}
       }
     }catch{}finally{if(current(g))statsBusy=false;}
   })();
@@ -285,7 +285,7 @@ function finish(message='切断しました。',retry=false){
   stopFrameWatch();
   videoReady=false;channelReady=false;ready=false;keyboardExtended=false;remotePlatform='';
   clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
-  poorSamples=goodSamples=0;qualitySupported=motionSupported=cursorSupported=false;qualityProfile='balanced';pointerSeq=0;
+  poorSamples=goodSamples=0;qualitySupported=motionSupported=cursorSupported=false;qualityProfiles=[];qualityProfile='balanced';pointerSeq=0;
   cursor={x:.5,y:.5};cursorEpoch=0;cursorQuery=null;drawCursor();
   $('streamStats').textContent='';$('qualityNote').textContent='映像の解像度と速度を選択できます。';
   const oldWs=ws,oldPc=pc,oldDc=dc,oldMotion=motionDc,oldPoll=pollId;ws=pc=dc=motionDc=null;pollId=null;
@@ -333,7 +333,10 @@ async function startRtc(g){
     try{
       const data=JSON.parse(e.data);
       if(data.type==='capabilities'){
-        qualitySupported=Array.isArray(data.quality)&&data.quality.includes('balanced');
+        qualityProfiles=Array.isArray(data.quality)?data.quality:[];
+        qualitySupported=qualityProfiles.includes('balanced');
+        qualitySelector.querySelector('[value="fluid"]').disabled=!qualityProfiles.includes('fluid');
+        if(qualitySelector.value==='fluid'&&!qualityProfiles.includes('fluid'))qualitySelector.value='balanced';
         motionSupported=data.motion===true;
         audioCap=data.audio===true;renderAudio();
         cursorSupported=data.cursorSync===true;
