@@ -199,6 +199,7 @@ class Control:
         self.mouse = mouse.Controller()
         self.keyboard = keyboard.Controller()
         self.held = False
+        self.held_button = mouse.Button.left
         self.last_drag = 0.0
         self.times = deque()
         self.motion_times = deque()
@@ -207,7 +208,7 @@ class Control:
     def release(self):
         if self.held:
             try:
-                self.mouse.release(mouse.Button.left)
+                self.mouse.release(self.held_button)
             except Exception:
                 # Keep the held flag so the watchdog or a fresh gesture can retry.
                 return False
@@ -261,6 +262,8 @@ class Control:
                 # Never move to an invalid coordinate or dispatch a malformed click.
                 if kind == 'click' and (d.get('button') not in ('left', 'right') or type(d.get('count',1)) is not int or d.get('count',1) not in (1,2)):
                     return 'invalid'
+                if kind == 'down' and d.get('button','left') not in ('left','right'):
+                    return 'invalid'
                 if type(seq) is int and 0 <= seq < 2**53:
                     self.last_pointer_seq = max(self.last_pointer_seq, seq)
                 if kind == 'up':
@@ -277,8 +280,9 @@ class Control:
                 elif kind == 'down':
                     # If a platform press raises after partially succeeding, cleanup still runs.
                     self.held = True
+                    self.held_button = mouse.Button.right if d.get('button') == 'right' else mouse.Button.left
                     self.last_drag = now
-                    self.mouse.press(mouse.Button.left)
+                    self.mouse.press(self.held_button)
                 elif kind == 'move' and self.held:
                     self.last_drag = now
                 return 'ok'
