@@ -85,7 +85,7 @@ class HostWindow:
         titles.pack(side='left',fill='x',expand=True)
         tk.Label(titles,text='PC-LINK',bg=BG,fg=TEXT,font=(FONT,23,'bold'),anchor='w').pack(fill='x')
         tk.Label(titles,text='Personal Remote Desktop',bg=BG,fg=MUTED,font=(FONT,10),anchor='w').pack(fill='x')
-        tk.Label(top,text='0.6.3',bg=BG,fg=MUTED,font=(FONT,10)).pack(side='right')
+        tk.Label(top,text='0.6.4',bg=BG,fg=MUTED,font=(FONT,10)).pack(side='right')
         status_card=tk.Frame(outer,bg=PANEL,highlightbackground=LINE,highlightthickness=1,padx=20,pady=20)
         status_card.pack(fill='x',pady=(25,16))
         self.chip=tk.Label(status_card,text='●  停止中',bg=PANEL,fg=MUTED,font=(FONT,11,'bold'),anchor='w')
@@ -298,14 +298,6 @@ def main():
             assert hasattr(pyaudiowpatch.PyAudio,'get_default_wasapi_loopback')
         assert valid_password('test-only-strong-password-1234')
         assert not valid_password('short')
-        # Confirm the bundled local server, assets and JPEG support.
-        import direct_server
-        import direct_capture
-        from direct_gui import DirectWindow
-        assert direct_server.domain_name('https://pc-link.example.com')=='pc-link.example.com'
-        for name in ('direct.html','direct.js','touchpad.js','keyboard.js','style.css'):
-            assert (direct_server.ROOT/'web'/name).is_file(),name
-        assert direct_capture.Image.new('RGB',(2,2)).size==(2,2)
         return
     host.configure_platform()
     root=tk.Tk()
@@ -320,11 +312,9 @@ def main():
     except Exception:
         from keyring.backends.fail import Keyring as FailKeyring
         keyring.set_keyring(FailKeyring())
-    if '--legacy-render' in sys.argv:
-        HostWindow(root)
-    else:
-        from direct_gui import DirectWindow
-        DirectWindow(root)
+    # The distributed application always uses the original Render/WebRTC UI.
+    # Never load direct-mode credentials or start a local HTTPS listener.
+    HostWindow(root)
     root.mainloop()
 
 if __name__=='__main__':
