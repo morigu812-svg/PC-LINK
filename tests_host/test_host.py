@@ -147,8 +147,8 @@ class QualityTests(unittest.TestCase):
     def test_encoder_limits_allow_motion_heavy_video(self):
         from aiortc.codecs import h264, vpx
         host.configure_video_encoder()
-        self.assertEqual((h264.DEFAULT_BITRATE,h264.MAX_BITRATE,h264.MAX_FRAME_RATE),(3_000_000,8_000_000,60))
-        self.assertEqual((vpx.DEFAULT_BITRATE,vpx.MAX_BITRATE,vpx.MAX_FRAME_RATE),(3_000_000,6_000_000,60))
+        self.assertEqual((h264.DEFAULT_BITRATE,h264.MAX_BITRATE,h264.MAX_FRAME_RATE),(8_000_000,24_000_000,60))
+        self.assertEqual((vpx.DEFAULT_BITRATE,vpx.MAX_BITRATE,vpx.MAX_FRAME_RATE),(6_000_000,16_000_000,60))
     def test_frame_sizes_preserve_aspect_and_never_upscale(self):
         self.assertEqual(host.frame_size(3840,2160,1920,1080),(1920,1080))
         self.assertEqual(host.frame_size(1920,1080,1280,720),(1280,720))
