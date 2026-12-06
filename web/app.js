@@ -312,6 +312,7 @@ function ensureGathered(conn){
 async function startRtc(g){
   const config=await api('/config',{},20000);if(!current(g))return;
   const conn=new RTCPeerConnection({iceServers:config.iceServers});pc=conn;
+  let disconnectTimer=null;
   const transceiver=conn.addTransceiver('video',{direction:'recvonly'});
   conn.addTransceiver('audio',{direction:'recvonly'});
   // Prefer H.264 where advertised; preserve the remaining negotiated codecs.
@@ -397,7 +398,14 @@ async function startRtc(g){
     startFrameWatch(g);
     video.play().catch(()=>{if(current(g)){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
   };
-  conn.onconnectionstatechange=()=>{if(current(g)&&['failed','disconnected','closed'].includes(conn.connectionState))finish('端末間の通信が切断されました。',true);};
+  conn.onconnectionstatechange=()=>{
+    clearTimeout(disconnectTimer);disconnectTimer=null;
+    if(!current(g))return;
+    if(conn.connectionState==='disconnected'){
+      // ICE can briefly disconnect on iPad when the network path changes.
+      disconnectTimer=setTimeout(()=>{if(current(g)&&conn.connectionState==='disconnected')finish('端末間の通信が切断されました。',true);},8000);
+    }else if(['failed','closed'].includes(conn.connectionState))finish('端末間の通信が切断されました。',true);
+  };
   await conn.setLocalDescription(await conn.createOffer());await ensureGathered(conn);
   if(!current(g))return;offerSent=true;await signal({type:'offer',sdp:conn.localDescription.sdp});
 }
@@ -416,7 +424,8 @@ async function handleSignal(d,g){
     clearTimeout(timeout);timeout=setTimeout(()=>{if(current(g))finish('映像・操作通信の接続に失敗しました [WebRTC]。',true);},60000);
     await startRtc(g);
   }else if(d.type==='answer'&&offerSent&&pc){
-    await pc.setRemoteDescription({type:'answer',sdp:d.sdp});
+    try{await pc.setRemoteDescription({type:'answer',sdp:d.sdp});}
+    catch{throw new Error('接続情報を読み取れませんでした [RTC-ANSWER]。再接続します。');}
   }else if(d.type==='error'){
     handleSignalError(d,g);
   }else if(d.type==='ended'){
