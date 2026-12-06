@@ -222,7 +222,7 @@ class HostWindow:
                     progress=lambda message:self.events.put(('update_progress',message)))
                 self.events.put(('update_ready',result) if result else ('update_current','最新版です。'))
             except Exception as exc:
-                self.events.put(('update_error',f'更新できませんでした: {type(exc).__name__}'))
+                self.events.put(('update_error',f'更新できませんでした: {type(exc).__name__} {str(exc)[:100]}'))
         threading.Thread(target=worker,daemon=True).start()
 
     def stop(self):
@@ -359,3 +359,4 @@ def main():
 
 if __name__=='__main__':
     main()
+
