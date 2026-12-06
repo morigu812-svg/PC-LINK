@@ -165,14 +165,14 @@
     const ime=new NativeIme({field:nativeField,active:nativeActive,send:dispatch});
     nativeField.addEventListener('compositionstart',()=>ime.start());
     nativeField.addEventListener('compositionend',e=>ime.end(e));
-    nativeField.addEventListener('input',e=>ime.input(e));
+    nativeField.addEventListener('input',e=>{if(!useNative()){nativeField.value='';return;}ime.input(e);});
     nativeField.addEventListener('blur',()=>ime.clear());
     // If focus moves to another page control, a later remote click refocuses
     // the native field rather than starting a second composition session.
     function focusScreen(){
       if(full()&&enabled&&canSend()&&textForm.hidden&&!document.hidden){
-        const target=useNative()?nativeField:screen;
-        nativeField.hidden=!useNative();
+        const target=nativeField;
+        nativeField.hidden=false;
         if(document.activeElement!==target){try{target.focus({preventScroll:true});}catch{try{target.focus();}catch{}}}
       }
     }
@@ -182,7 +182,7 @@
     function update(){
       const now=full(),ready=canSend()&&!document.hidden;
       bar.hidden=!now;
-      const nativeOn=now&&ready&&enabled&&textForm.hidden&&useNative();
+      const nativeOn=now&&ready&&enabled&&textForm.hidden;
       if(!nativeOn){ime.clear();nativeField.hidden=true;}else nativeField.hidden=false;
       toggle.textContent=enabled?'キーボード：PC':'キーボード：iPad';
       toggle.setAttribute('aria-pressed',String(enabled));
@@ -207,9 +207,20 @@
       e.stopPropagation();
     }
     window.addEventListener('keydown',e=>{
-      const native=e.target===nativeField&&nativeActive();
+      const native=e.target===nativeField&&full()&&enabled&&canSend()&&!document.hidden&&textForm.hidden&&!nativeField.hidden;
       if(e.defaultPrevented||!shouldForward({full:full(),enabled,ready:canSend(),hidden:document.hidden,localEditor:!native&&(isLocalEditor(e.target)||isLocalEditor(document.activeElement))}))return;
       if(native){
+        if(!useNative()){
+          if(isKanaKey(e)&&!e.repeat){cancel(e);if(e.code)captured.add(e.code);dispatch({type:'ime',mode:'kana'});return;}
+          if(isLanguageSwitch(e))return;
+          if(['Control','Alt','Shift','Meta'].includes(e.key))return;
+          const packet=realtimeKeyPacket(e,{mapping:mode(),extended:extended()});
+          if(!packet)return;
+          cancel(e);
+          if(e.code)captured.add(e.code);
+          dispatch(packet);
+          return;
+        }
         // Never consume space, Enter, arrows or backspace while IME is composing.
         // Let iPadOS change its own layout, while independently enabling the
         // Windows IME for the remote field.
