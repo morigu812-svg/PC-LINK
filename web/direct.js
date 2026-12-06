@@ -203,8 +203,8 @@ function down(e,area){
     const p=point(e.clientX,e.clientY);if(!p)return false;
     e.preventDefault();cursor=p;drawCursor();
     contact={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,moved:false,right:e.button===2||mode==='right',drag:false};
-    if(mode==='drag'&&!contact.right){
-      contact.drag=enqueue({type:'down',...p});
+    if(e.pointerType==='mouse'||mode==='drag'&&!contact.right){
+      contact.drag=enqueue({type:'down',button:contact.right?'right':'left',...p});
       if(!contact.drag){contact=null;return false;}
     }
   }
