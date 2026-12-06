@@ -107,6 +107,7 @@ class DesktopTrack(VideoStreamTrack):
         self.on_error = on_error
         self.capture_closed = False
         self.profile = 'balanced'
+        self.fps_limit = None
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pc-link-capture')
         self.started = time.monotonic()
         self.next_frame = self.started
@@ -131,6 +132,16 @@ class DesktopTrack(VideoStreamTrack):
             self.next_frame = time.monotonic()
         return True
 
+    def set_fps(self, value):
+        if value == 'auto':
+            self.fps_limit = None
+        elif type(value) is int and 10 <= value <= 60 and value % 5 == 0:
+            self.fps_limit = value
+        else:
+            return False
+        self.next_frame = time.monotonic()
+        return True
+
     def _capture_frame(self, profile):
         # mss must be opened, used and closed on the same worker thread.
         max_w, max_h, _ = PROFILES[profile]
@@ -142,7 +153,8 @@ class DesktopTrack(VideoStreamTrack):
     async def recv(self):
         if self.readyState != 'live' or self.monitor is None:
             raise MediaStreamError
-        _, _, fps = PROFILES[self.profile]
+        _, _, profile_fps = PROFILES[self.profile]
+        fps = self.fps_limit or profile_fps
         await asyncio.sleep(max(0, self.next_frame - time.monotonic()))
         if self.readyState != 'live':
             raise MediaStreamError
@@ -421,7 +433,7 @@ async def run(url, password, *, notify=console_event):
                                     return
                                 def capabilities():
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None}))
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None}))
                                     except Exception:
                                         pass
                                 @ch.on('open')
@@ -453,6 +465,9 @@ async def run(url, password, *, notify=console_event):
                                             profile = data.get('profile')
                                             if isinstance(profile, str):
                                                 track.set_profile(profile)
+                                            return
+                                        if isinstance(data, dict) and data.get('type') == 'fps':
+                                            track.set_fps(data.get('value'))
                                             return
                                     result = control.handle(value)
                                     # Never log coordinates, typed content or credentials.
