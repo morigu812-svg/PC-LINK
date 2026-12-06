@@ -10,7 +10,7 @@ PROFILES={'smooth':(1280,720,15,65),'balanced':(1920,1080,15,78),'detail':(1920,
 class DirectCapture:
     def __init__(self):
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='direct-capture')
-        self.capture=None;self.monitor=None;self.profile='balanced';self.closed=False;self.next=0
+        self.capture=None;self.monitor=None;self.profile='balanced';self.fps_limit=None;self.closed=False;self.next=0
     def _open(self):
         self.capture=mss.mss()
         if len(self.capture.monitors)<2:raise RuntimeError('No display')
@@ -20,6 +20,12 @@ class DirectCapture:
     def set_profile(self,p):
         if not isinstance(p,str) or p not in PROFILES:return False
         self.profile=p;return True
+    def set_fps(self,value):
+        if value=='auto':self.fps_limit=None
+        elif type(value) is int and 5<=value<=30 and value%5==0:self.fps_limit=value
+        else:return False
+        self.next=time.monotonic()
+        return True
     def _jpeg(self,p):
         w,h,_,quality=PROFILES[p]
         shot=self.capture.grab(self.monitor)
@@ -33,7 +39,7 @@ class DirectCapture:
         p=self.profile
         await asyncio.sleep(max(0,self.next-time.monotonic()))
         if self.closed:raise RuntimeError('Capture closed')
-        self.next=time.monotonic()+1/PROFILES[p][2]
+        self.next=time.monotonic()+1/(self.fps_limit or PROFILES[p][2])
         return await asyncio.get_running_loop().run_in_executor(self.executor,self._jpeg,p)
     def _close(self):
         if self.capture:self.capture.close();self.capture=None
@@ -42,3 +48,4 @@ class DirectCapture:
             self.closed=True
             self.executor.submit(self._close)
             self.executor.shutdown(wait=False)
+
