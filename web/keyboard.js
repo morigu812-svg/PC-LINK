@@ -46,6 +46,20 @@
     }
     return null;
   }
+  // Send hardware keys to the PC IME so its preedit appears on the PC at once.
+  // Non-ASCII text still uses the browser's native input path when selected.
+  function realtimeKeyPacket(e,options={}){
+    const packet=keyPacket(e,options);
+    if(!packet||packet.type==='key')return packet;
+    const k=e.key==='Spacebar'?' ':e.key;
+    if(k===' ')return {type:'key',key:' ',mods:e.shiftKey?['Shift']:[]};
+    if(!/^[\x21-\x7e]$/.test(k))return packet;
+    if(!e.code&&!/^[a-zA-Z0-9]$/.test(k))return packet;
+    const base=baseKey(e);
+    if(!base)return packet;
+    const mods=e.shiftKey?['Shift']:[];
+    return {type:'key',key:base,mods};
+  }
   function isLocalEditor(target){
     return Boolean(target?.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'));
   }
@@ -141,13 +155,14 @@
   };
   function install({surface,screen,canSend,send,extended=()=>false,hostPlatform=()=>'',report=()=>{}}){
     const $=id=>document.getElementById(id);
-    const bar=$('fullKeyboard'),toggle=$('keyboardCapture'),mapping=$('commandMapping'),textButton=$('keyboardTextToggle'),
+    const bar=$('fullKeyboard'),toggle=$('keyboardCapture'),mapping=$('commandMapping'),inputRoute=$('inputRoute'),textButton=$('keyboardTextToggle'),
       textForm=$('keyboardTextForm'),textField=$('keyboardText'),shortcut=$('remoteShortcut'),shortcutSend=$('sendShortcut'),nativeField=$('nativeKeyboardInput');
     let enabled=true,wasFull=false,wasReady=false,composing=false;
     const captured=new Set();
     const full=()=>document.fullscreenElement===surface||document.webkitFullscreenElement===surface||surface.classList.contains('expanded');
     const mode=()=>mapping.value==='auto'?(hostPlatform()==='Darwin'?'meta':'ctrl'):mapping.value;
-    const nativeActive=()=>full()&&enabled&&canSend()&&!document.hidden&&textForm.hidden&&!nativeField.hidden&&document.activeElement===nativeField;
+    const useNative=()=>hostPlatform()!=='Windows'||inputRoute.value==='ipad';
+    const nativeActive=()=>full()&&enabled&&canSend()&&!document.hidden&&useNative()&&textForm.hidden&&!nativeField.hidden&&document.activeElement===nativeField;
     const ime=new NativeIme({field:nativeField,active:nativeActive,send:dispatch});
     nativeField.addEventListener('compositionstart',()=>ime.start());
     nativeField.addEventListener('compositionend',e=>ime.end(e));
@@ -157,8 +172,9 @@
     // the native field rather than starting a second composition session.
     function focusScreen(){
       if(full()&&enabled&&canSend()&&textForm.hidden&&!document.hidden){
-        nativeField.hidden=false;
-        if(document.activeElement!==nativeField){try{nativeField.focus({preventScroll:true});}catch{try{nativeField.focus();}catch{}}}
+        const target=useNative()?nativeField:screen;
+        nativeField.hidden=!useNative();
+        if(document.activeElement!==target){try{target.focus({preventScroll:true});}catch{try{target.focus();}catch{}}}
       }
     }
     function closeText(){
@@ -167,17 +183,18 @@
     function update(){
       const now=full(),ready=canSend()&&!document.hidden;
       bar.hidden=!now;
-      const nativeOn=now&&ready&&enabled&&textForm.hidden;
+      const nativeOn=now&&ready&&enabled&&textForm.hidden&&useNative();
       if(!nativeOn){ime.clear();nativeField.hidden=true;}else nativeField.hidden=false;
       toggle.textContent=enabled?'キーボード：PC':'キーボード：iPad';
       toggle.setAttribute('aria-pressed',String(enabled));
-      textButton.disabled=!ready;mapping.disabled=!ready;shortcut.disabled=!ready;shortcutSend.disabled=!ready;
+      textButton.disabled=!ready;mapping.disabled=!ready;inputRoute.disabled=!ready;inputRoute.hidden=hostPlatform()!=='Windows';shortcut.disabled=!ready;shortcutSend.disabled=!ready;
       textField.disabled=!ready;$('sendKeyboardText').disabled=!ready;
       if(!now||!ready){captured.clear();closeText();}
       if(now&&!wasFull){enabled=true;toggle.textContent='キーボード：PC';toggle.setAttribute('aria-pressed','true');closeText();focusScreen();}
       if(!now&&wasFull){enabled=true;captured.clear();}
       // Focus may remain on a local select until its change handler returns.
       if(now&&ready&&!wasReady&&textForm.hidden)focusScreen();
+      if(now&&ready&&enabled&&textForm.hidden&&document.activeElement===nativeField&&!nativeOn)focusScreen();
       wasFull=now;wasReady=ready;
     }
     function dispatch(packet){
@@ -215,8 +232,13 @@
         dispatch(packet);
         return;
       }
+      if(hostPlatform()==='Windows'&&isKanaKey(e)&&!e.repeat){
+        dispatch({type:'ime',mode:'kana'});
+        return;
+      }
+      if(hostPlatform()==='Windows'&&isLanguageSwitch(e))return;
       if(['Control','Alt','Shift','Meta'].includes(e.key)&&!e.isComposing){cancel(e);return;}
-      const packet=keyPacket(e,{mapping:mode(),extended:extended()});
+      const packet=hostPlatform()==='Windows'&&!useNative()?realtimeKeyPacket(e,{mapping:mode(),extended:extended()}):keyPacket(e,{mapping:mode(),extended:extended()});
       if(!packet)return;
       cancel(e);
       if(e.code)captured.add(e.code);
@@ -236,6 +258,7 @@
     });
     try{const value=localStorage.getItem('pc-link-command-mapping');if(['auto','ctrl','meta'].includes(value))mapping.value=value;}catch{}
     mapping.addEventListener('change',()=>{try{localStorage.setItem('pc-link-command-mapping',mapping.value);}catch{}focusScreen();});
+    inputRoute.addEventListener('change',()=>{ime.clear();nativeField.blur();captured.clear();update();focusScreen();});
     textButton.addEventListener('click',()=>{
       if(!full()||!canSend())return;
       if(!textForm.hidden){closeText();focusScreen();return;}
@@ -284,7 +307,7 @@
   function prefersInPageFullscreen(nav){
     return Number(nav?.maxTouchPoints)>0||/iPad|iPhone|iPod|Android/i.test(nav?.userAgent||'');
   }
-  const api={keyPacket,isLocalEditor,shouldForward,prefersInPageFullscreen,isLanguageSwitch,isKanaKey,NativeIme,install};
+  const api={keyPacket,realtimeKeyPacket,isLocalEditor,shouldForward,prefersInPageFullscreen,isLanguageSwitch,isKanaKey,NativeIme,install};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.RemoteKeyboard=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

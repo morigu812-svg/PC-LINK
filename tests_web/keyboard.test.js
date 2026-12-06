@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const {keyPacket,shouldForward,prefersInPageFullscreen,isLocalEditor}=require('../web/keyboard.js');
+const {keyPacket,realtimeKeyPacket,shouldForward,prefersInPageFullscreen,isLocalEditor}=require('../web/keyboard.js');
 const event=(key,extra={})=>({key,...extra});
 test('iPad and iPad desktop user agent use in-page fullscreen',()=>{
   assert(prefersInPageFullscreen({maxTouchPoints:5,userAgent:'Mozilla/5.0 Macintosh Safari'}));
@@ -24,6 +24,15 @@ test('ordinary shifted characters, punctuation and Unicode use text',()=>{
   for(const text of ['A','!','あ','é','🙂',' ']){
     assert.deepEqual(keyPacket(event(text,{shiftKey:true&&text!==' '})),{type:'text',text});
   }
+});
+test('PC IME mode forwards roman keys, space and conversion keys immediately',()=>{
+  assert.deepEqual(realtimeKeyPacket(event('n',{code:'KeyN'})),{type:'key',key:'n',mods:[]});
+  assert.deepEqual(realtimeKeyPacket(event('A',{code:'KeyA',shiftKey:true})),{type:'key',key:'a',mods:['Shift']});
+  assert.deepEqual(realtimeKeyPacket(event(' ',{code:'Space'})),{type:'key',key:' ',mods:[]});
+  assert.deepEqual(realtimeKeyPacket(event('Backspace',{code:'Backspace'})),{type:'key',key:'Backspace',mods:[]});
+  assert.deepEqual(realtimeKeyPacket(event('Enter',{code:'Enter'})),{type:'key',key:'Enter',mods:[]});
+  assert.deepEqual(realtimeKeyPacket(event('あ',{code:'KeyA'})),{type:'text',text:'あ'});
+  assert.equal(realtimeKeyPacket(event('Process',{keyCode:229,code:'KeyA'})),null);
 });
 test('iPad Command maps to Windows Ctrl or Mac Meta',()=>{
   assert.deepEqual(keyPacket(event('c',{metaKey:true,code:'KeyC'})),{type:'key',key:'c',mods:['Ctrl']});
@@ -111,6 +120,7 @@ test('both viewer pages provide a real editable native input field',()=>{
   for(const file of ['index.html','direct.html']){
     const html=fs.readFileSync(path.join(__dirname,'../web',file),'utf8');
     assert.match(html,/<textarea id="nativeKeyboardInput"[^>]+>/);
+    assert.match(html,/<select id="inputRoute"[^>]*>/);
     assert.match(html,/<option value="language">/);
   }
 });
