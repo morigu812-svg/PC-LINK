@@ -9,6 +9,8 @@ from tkinter import ttk, messagebox
 import webbrowser
 import keyring
 import host
+import self_update
+from build_info import BUILD_RUN_ID
 
 URL = 'https://pc-link-remote.onrender.com'
 SERVICE = 'PC-LINK personal desktop'
@@ -56,8 +58,8 @@ class HostWindow:
         self.active_password=None
         self.store_requested=False
         root.title('PC-LINK')
-        root.geometry('580x650')
-        root.minsize(480,600)
+        root.geometry('580x690')
+        root.minsize(480,640)
         root.configure(bg=BG)
         root.protocol('WM_DELETE_WINDOW',self.close)
         style=ttk.Style(root)
@@ -85,7 +87,7 @@ class HostWindow:
         titles.pack(side='left',fill='x',expand=True)
         tk.Label(titles,text='PC-LINK',bg=BG,fg=TEXT,font=(FONT,23,'bold'),anchor='w').pack(fill='x')
         tk.Label(titles,text='Personal Remote Desktop',bg=BG,fg=MUTED,font=(FONT,10),anchor='w').pack(fill='x')
-        tk.Label(top,text='0.6.6',bg=BG,fg=MUTED,font=(FONT,10)).pack(side='right')
+        tk.Label(top,text=f'0.6.6 · {BUILD_RUN_ID}' if BUILD_RUN_ID else '0.6.6',bg=BG,fg=MUTED,font=(FONT,10)).pack(side='right')
         status_card=tk.Frame(outer,bg=PANEL,highlightbackground=LINE,highlightthickness=1,padx=20,pady=20)
         status_card.pack(fill='x',pady=(25,16))
         self.chip=tk.Label(status_card,text='●  停止中',bg=PANEL,fg=MUTED,font=(FONT,11,'bold'),anchor='w')
@@ -112,6 +114,11 @@ class HostWindow:
         self.resume_button.pack(side='left',fill='x',expand=True,padx=(0,5))
         self.stop_button=ttk.Button(self.actions,text='共有・待機を停止',style='Stop.TButton',command=self.stop,state='disabled')
         self.stop_button.pack(side='left',fill='x',expand=True,padx=(5,0))
+        if platform.system() == 'Windows':
+            self.update_button=ttk.Button(outer,text='最新版にアップデート',style='Quiet.TButton',command=self.update)
+            self.update_button.pack(fill='x',pady=(9,0))
+            self.update_note=tk.Label(outer,text='',bg=BG,fg=MUTED,font=(FONT,10),anchor='w')
+            self.update_note.pack(fill='x')
         ttk.Button(outer,text='PC-LINKのWebサイトを開く',style='Quiet.TButton',command=lambda:webbrowser.open(URL)).pack(fill='x',pady=(9,0))
         ttk.Button(self.setup,text='初回設定方法を開く',style='Quiet.TButton',command=lambda:webbrowser.open('https://github.com/morigu812-svg/PC-LINK#初回設定')).pack(fill='x',pady=(6,0))
         self.forget_button=ttk.Button(outer,text='保存した認証情報を削除',style='Quiet.TButton',command=self.forget,state='disabled')
@@ -203,6 +210,21 @@ class HostWindow:
             self.show_setup(True)
             self.status('setup','本人用パスワードを入力してください。')
 
+    def update(self):
+        if not getattr(sys,'frozen',False) or BUILD_RUN_ID <= 0:
+            self.update_note.configure(text='配布版のアプリから更新できます。')
+            return
+        self.update_button.configure(state='disabled')
+        self.update_note.configure(text='最新版を確認しています…')
+        def worker():
+            try:
+                result=self_update.download_verified(BUILD_RUN_ID,
+                    progress=lambda message:self.events.put(('update_progress',message)))
+                self.events.put(('update_ready',result) if result else ('update_current','最新版です。'))
+            except Exception as exc:
+                self.events.put(('update_error',f'更新できませんでした: {type(exc).__name__}'))
+        threading.Thread(target=worker,daemon=True).start()
+
     def stop(self):
         if self.cancel:
             self.cancel.set()
@@ -234,7 +256,24 @@ class HostWindow:
         try:
             while True:
                 kind,value=self.events.get_nowait()
-                if kind=='finished':
+                if kind=='update_progress':
+                    self.update_note.configure(text=value)
+                elif kind=='update_current':
+                    self.update_note.configure(text=value)
+                    self.update_button.configure(state='normal')
+                elif kind=='update_error':
+                    self.update_note.configure(text=value)
+                    self.update_button.configure(state='normal')
+                elif kind=='update_ready':
+                    try:
+                        self_update.start_installer(value[1],sys.executable)
+                    except Exception as exc:
+                        self.update_note.configure(text=f'更新を開始できませんでした: {type(exc).__name__}')
+                        self.update_button.configure(state='normal')
+                    else:
+                        self.update_note.configure(text='更新を適用しています…')
+                        self.close()
+                elif kind=='finished':
                     self.running=False
                     self.active_password=None
                     self.store_requested=False
@@ -296,6 +335,7 @@ def main():
         if platform.system()=='Windows':
             import pyaudiowpatch
             assert hasattr(pyaudiowpatch.PyAudio,'get_default_wasapi_loopback')
+            assert BUILD_RUN_ID > 0
         assert valid_password('test-only-strong-password-1234')
         assert not valid_password('short')
         return

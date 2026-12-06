@@ -104,6 +104,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          Set-Content -Path build_info.py -Value "BUILD_RUN_ID = $env:GITHUB_RUN_ID" -Encoding utf8
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name PC-LINK --collect-all aiortc --collect-all av --collect-all keyring --collect-all pyaudiowpatch --hidden-import keyring.backends.Windows --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 host_gui.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process -FilePath (Resolve-Path "dist/PC-LINK.exe") -ArgumentList "--self-test" -PassThru -Wait
