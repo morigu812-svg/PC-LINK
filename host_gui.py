@@ -268,7 +268,13 @@ class HostWindow:
         shell=ctypes.windll.shell32.ShellExecuteW
         shell.argtypes=[ctypes.c_void_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_int]
         shell.restype=ctypes.c_void_p
-        result=shell(None,'runas',sys.executable,f'--wait-parent {os.getpid()}',None,1)
+        previous=os.environ.get('PYINSTALLER_RESET_ENVIRONMENT')
+        os.environ['PYINSTALLER_RESET_ENVIRONMENT']='1'
+        try:
+            result=shell(None,'runas',sys.executable,f'--wait-parent {os.getpid()}',None,1)
+        finally:
+            if previous is None:os.environ.pop('PYINSTALLER_RESET_ENVIRONMENT',None)
+            else:os.environ['PYINSTALLER_RESET_ENVIRONMENT']=previous
         if not result or result<=32:
             self.admin_note.configure(text='管理者権限での起動が承認されませんでした。')
             return
