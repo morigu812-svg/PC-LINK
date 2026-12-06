@@ -830,7 +830,7 @@ function pointerDown(e,surface=screen){
   e.preventDefault();
   if(e.pointerType==='mouse')screen.focus({preventScroll:true});
   capturePointer(screen,e.pointerId);
-  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,drag:e.pointerType==='mouse'||mode==='drag',right:e.button===2,moved:false};
+  pointer={id:e.pointerId,x:e.clientX,y:e.clientY,lastY:e.clientY,drag:e.pointerType==='mouse'||mode==='drag',mouse:e.pointerType==='mouse',right:e.button===2,moved:false};
   if(pointer.drag){clearMotion();pointer.drag=send({type:'down',button:pointer.right?'right':'left',...p});if(!pointer.drag){pointer=null;return false;}}
   else if(!pointer.right&&(mode==='move'||mode==='scroll'))send({type:'move',...p});
   return true;
@@ -899,6 +899,7 @@ screen.addEventListener('pointermove',pointerOnly(e=>{
   }
 }));
 window.addEventListener('pointerup',pointerOnly(pointerUp),true);
+setInterval(()=>{if(pointer?.mouse&&pointer.drag&&dc?.readyState==='open')send({type:'hold'});},2000);
 window.addEventListener('pointercancel',pointerOnly(pointerCancelled),true);
 if(nativeTouch){
   const list=t=>Array.from(t||[]);
