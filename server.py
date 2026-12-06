@@ -464,6 +464,8 @@ async def keyboard_script(request):
     return web.FileResponse(ROOT/'web'/'keyboard.js')
 async def stylesheet(request):
     return web.FileResponse(ROOT/'web'/'style.css')
+async def apple_touch_icon(request):
+    return web.FileResponse(ROOT/'web'/'apple-touch-icon.png')
 async def health(request):
     return web.json_response({'ok':True})
 async def config(request):
@@ -487,7 +489,7 @@ def make_app(password=None):
         LOG.info('PC-LINK %s: owner authentication configured=%s',VERSION,app['state'].configured)
     app.cleanup_ctx.append(lifecycle)
     app.on_shutdown.append(shutdown)
-    for path,handler in [('/',page),('/assets/app.js',javascript),('/assets/touchpad.js',touchpad),('/assets/keyboard.js',keyboard_script),('/assets/style.css',stylesheet),('/health',health),('/config',config),('/auth/status',auth_status),('/ws',websocket)]:
+    for path,handler in [('/',page),('/apple-touch-icon.png',apple_touch_icon),('/assets/app.js',javascript),('/assets/touchpad.js',touchpad),('/assets/keyboard.js',keyboard_script),('/assets/style.css',stylesheet),('/health',health),('/config',config),('/auth/status',auth_status),('/ws',websocket)]:
         app.router.add_get(path,handler)
     app.router.add_post('/auth/login',login)
     app.router.add_post('/auth/logout',logout)
@@ -500,3 +502,4 @@ def make_app(password=None):
 if __name__=='__main__':
     logging.basicConfig(level=logging.INFO,format='%(levelname)s %(name)s: %(message)s')
     web.run_app(make_app(),host=os.getenv('HOST','127.0.0.1'),port=int(os.getenv('PORT','8080')),access_log=None)
+
