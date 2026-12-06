@@ -49,6 +49,8 @@ jobs:
       - run: node --test tests_web/*.test.js
   package:
     needs: verify
+    permissions:
+      contents: write
     name: Package ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -135,6 +137,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Publish Windows update immediately
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "preview-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Push-Location out
+          $hash = (Get-FileHash -LiteralPath PC-LINK-Windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  PC-LINK-Windows-x64.exe" | Set-Content -LiteralPath SHA256SUMS.txt -Encoding ascii
+          gh release create $tag PC-LINK-Windows-x64.exe SHA256SUMS.txt --target "$env:GITHUB_SHA" --prerelease --title "PC-LINK Windows Preview $env:GITHUB_RUN_NUMBER" --notes "Verified Windows update is ready. Mac packages will be added when their builds finish."
+          if ($LASTEXITCODE -ne 0) { throw "Windows release publish failed" }
+          Pop-Location
   publish:
     needs: [verify, package]
     runs-on: ubuntu-latest
@@ -183,4 +198,10 @@ jobs:
             echo
             echo "Real-device remote-control testing is still required. Windows executables are unsigned; macOS applications are ad-hoc signed and not notarized. First-time owner authentication is required."
           } > release-notes.md
-          gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "${assets[@]}" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK 0.6.6 Preview ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md
+          tag="preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" SHA256SUMS.txt --clobber
+            gh release edit "$tag" --title "PC-LINK 0.6.6 Preview ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md
+          else
+            gh release create "preview-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "${assets[@]}" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "PC-LINK 0.6.6 Preview ${GITHUB_RUN_NUMBER}" --notes-file release-notes.md
+          fi
