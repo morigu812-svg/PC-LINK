@@ -270,7 +270,7 @@ def make_direct_app(domain,password,*,capture_factory,control_factory,audio_fact
         state.finish()
     app.cleanup_ctx.append(janitor)
     app.on_shutdown.append(shutdown)
-    for path,name in [('/','direct.html'),('/assets/direct.js','direct.js'),('/assets/touchpad.js','touchpad.js'),('/assets/keyboard.js','keyboard.js'),('/assets/style.css','style.css')]:
+    for path,name in [('/','direct.html'),('/apple-touch-icon.png','apple-touch-icon.png'),('/assets/direct.js','direct.js'),('/assets/touchpad.js','touchpad.js'),('/assets/keyboard.js','keyboard.js'),('/assets/style.css','style.css')]:
         async def asset(request,name=name):return web.FileResponse(ROOT/'web'/name)
         app.router.add_get(path,asset)
     for path,handler in [('/auth/status',status),('/direct/frame',frame),('/direct/audio',audio)]:app.router.add_get(path,handler)
@@ -295,3 +295,4 @@ async def serve(domain,cert,key,password,cancel,notify):
         notify('waiting','HTTPS待機中: https://'+domain)
         while not cancel.is_set():await asyncio.sleep(.1)
     finally:await runner.cleanup()
+
