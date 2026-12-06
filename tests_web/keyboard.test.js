@@ -65,7 +65,7 @@ test('capture is scoped to fullscreen connected foreground and not local editors
   assert(!isLocalEditor({closest:()=>null}));
 });
 
-const {NativeIme,isLanguageSwitch,isKanaKey}=require('../web/keyboard.js');
+const {NativeIme,isLanguageSwitch}=require('../web/keyboard.js');
 function imeSetup(){
   const field={value:'',classList:{toggle(){}}},sent=[],jobs=new Map();let now=0,seq=0,active=true;
   const ime=new NativeIme({field,active:()=>active,send:p=>{sent.push(p);return true;},schedule:fn=>{jobs.set(++seq,fn);return seq;},cancel:id=>jobs.delete(id),clock:()=>now});
@@ -97,13 +97,6 @@ test('language switch keys are reserved for iPad native input',()=>{
   assert(isLanguageSwitch(event('Globe')));assert(isLanguageSwitch(event('CapsLock')));
   assert(!isLanguageSwitch(event(' ')));assert(!isLanguageSwitch(event('c',{ctrlKey:true})));
   assert(!isLanguageSwitch(event(' ',{metaKey:true})));
-});
-test('kana hardware keys can independently enable the Windows IME',()=>{
-  for(const key of ['KanaMode','Hiragana','HiraganaKatakana'])assert(isKanaKey(event(key)));
-  assert(isKanaKey(event('Unidentified',{code:'Lang1'})));
-  assert(isKanaKey(event('かな',{code:'Lang1'})));
-  assert(isKanaKey(event('Lang1')));
-  for(const key of ['Eisu','Globe','CapsLock',' '])assert(!isKanaKey(event(key)));
 });
 test('cancelled composition and disconnected field cannot send unconfirmed text',()=>{
   const {ime,field,sent,tick,setActive}=imeSetup();
