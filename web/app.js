@@ -84,11 +84,19 @@ function requestCursor(){
 let activeTransport='websocket',pollId=null,pollAbort=null;
 const transportSelector=$('transport');
 const qualitySelector=$('quality');
-let motionSupported=false,qualitySupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
+const fpsSelector=$('fpsLimit');
+let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
   const pref=localStorage.getItem('pc-link-quality');
   if(['auto','smooth','fluid','balanced','highfluid','detail'].includes(pref))qualitySelector.value=pref;
 }catch{}
+try{const value=localStorage.getItem('pc-link-fps');if(value==='auto'||/^(?:[1-5][05]|60)$/.test(value||''))fpsSelector.value=value;}catch{}
+function applyFps(){
+  if(!fpsSupported||dc?.readyState!=='open')return;
+  const value=fpsSelector.value==='auto'?'auto':Number(fpsSelector.value);
+  try{dc.send(JSON.stringify({type:'fps',value}));}catch{}
+}
+fpsSelector.addEventListener('change',()=>{try{localStorage.setItem('pc-link-fps',fpsSelector.value);}catch{}applyFps();});
 function applyQuality(profile){
   if(!qualitySupported||dc?.readyState!=='open')return false;
   if(!qualityProfiles.includes(profile)||dc.bufferedAmount>4096)return false;
@@ -284,7 +292,7 @@ function finish(message='切断しました。',retry=false){
   stopFrameWatch();
   videoReady=false;channelReady=false;ready=false;keyboardExtended=false;remotePlatform='';
   clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
-  poorSamples=goodSamples=0;qualitySupported=motionSupported=cursorSupported=false;qualityProfiles=[];qualityProfile='balanced';pointerSeq=0;
+  poorSamples=goodSamples=0;qualitySupported=motionSupported=cursorSupported=fpsSupported=false;fpsSelector.disabled=true;qualityProfiles=[];qualityProfile='balanced';pointerSeq=0;
   cursor={x:.5,y:.5};cursorEpoch=0;cursorQuery=null;drawCursor();
   $('streamStats').textContent='';$('qualityNote').textContent='映像の解像度と速度を選択できます。';
   const oldWs=ws,oldPc=pc,oldDc=dc,oldMotion=motionDc,oldPoll=pollId;ws=pc=dc=motionDc=null;pollId=null;
@@ -335,6 +343,7 @@ async function startRtc(g){
       if(data.type==='capabilities'){
         qualityProfiles=Array.isArray(data.quality)?data.quality:[];
         qualitySupported=qualityProfiles.includes('balanced');
+        fpsSupported=data.fpsControl===true;fpsSelector.disabled=!fpsSupported;
         qualitySelector.querySelector('[value="fluid"]').disabled=!qualityProfiles.includes('fluid');
         qualitySelector.querySelector('[value="highfluid"]').disabled=!qualityProfiles.includes('highfluid');
         if(['fluid','highfluid'].includes(qualitySelector.value)&&!qualityProfiles.includes(qualitySelector.value))qualitySelector.value='balanced';
@@ -347,6 +356,7 @@ async function startRtc(g){
         if(mode==='trackpad'||padVisible)requestCursor();
         $('qualityNote').textContent=qualitySupported?'選択した画質は接続中に変更できます。':'PCアプリを更新すると画質を変更できます。';
         setQuality();
+        applyFps();
       }else if(data.type==='input-ack'){
         const info=inputReceipts.reply(data.ack);
         if(!info)return;
