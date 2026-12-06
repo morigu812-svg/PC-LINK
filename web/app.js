@@ -703,6 +703,7 @@ $('recoverInput').addEventListener('click',()=>{
   }else inputNote('映像・操作通信の準備を確認しています…');
   watchInput(generation);
 });
+$('reloadPage').addEventListener('click',()=>window.location.reload());
 for(const [id,button] of [['padLeft','left'],['padRight','right']]){
   $(id).addEventListener('click',()=>{
     if(!videoReady||dc?.readyState!=='open')return;
