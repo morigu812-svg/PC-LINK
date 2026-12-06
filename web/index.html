@@ -44,7 +44,7 @@
 <select id="commandMapping" aria-label="Commandキーの割り当て"><option value="auto">⌘ 自動</option><option value="ctrl">⌘ → Ctrl</option><option value="meta">⌘ → Win/⌘</option></select>
 <button id="keyboardTextToggle" type="button" aria-expanded="false" aria-controls="keyboardTextForm">文字入力</button>
 <select id="remoteShortcut" aria-label="PCに送るキー"><option value="escape">Esc</option><option value="switch">Alt+Tab</option><option value="nexttab">Ctrl+Tab</option><option value="close">Alt+F4</option><option value="copy">Ctrl+C</option><option value="paste">Ctrl+V</option><option value="undo">Ctrl+Z</option><option value="desktop">Win+D</option><option value="task">Ctrl+Shift+Esc</option><option value="win">Win/⌘</option><option value="kana">PCかな入力</option><option value="language">PC側の入力言語切替</option></select>
-<button id="sendShortcut" type="button">キー送信</button><small class="keyboard-help">iPadの入力言語に連動・スペース変換対応。予約キーはキー送信を使用</small>
+<button id="sendShortcut" type="button">キー送信</button><small class="keyboard-help">iPadの入力言語に連動・スペース変換対応。iPadの英数切替は端末側で操作。予約キーはキー送信を使用</small>
 <form id="keyboardTextForm" class="full-keyboard-text" hidden><textarea id="keyboardText" rows="2" maxlength="500" autocomplete="off" autocapitalize="off" placeholder="日本語・ソフトキーボードで入力" aria-label="PCに送る文字"></textarea><button id="sendKeyboardText" type="submit">送信</button><button id="cancelKeyboardText" type="button">閉じる</button></form>
 </div>
   </div>
