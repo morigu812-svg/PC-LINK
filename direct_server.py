@@ -216,6 +216,8 @@ def make_direct_app(domain,password,*,capture_factory,control_factory,audio_fact
             kind=item.get('type')
             if kind=='quality':
                 results.append('ok' if current.capture.set_profile(item.get('profile')) else 'invalid')
+            elif kind=='fps':
+                results.append('ok' if current.capture.set_fps(item.get('value')) else 'invalid')
             elif kind=='audio':
                 enabled=item.get('enabled')
                 if type(enabled) is not bool or audio_factory is None:
