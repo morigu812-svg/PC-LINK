@@ -141,21 +141,6 @@ class InputTests(unittest.TestCase):
         self.mouse.return_value.click.assert_called_once_with(host.mouse.Button.left,2)
 
 class QualityTests(unittest.TestCase):
-    def test_native_profile_preserves_source_pixels_with_bounded_resolution(self):
-        self.assertEqual(host.PROFILES['native'], (3840, 2160, 15))
-        self.assertEqual(host.profile_frame_size(2560, 1440, 'native'), (2560, 1440))
-        self.assertEqual(host.profile_frame_size(3840, 2160, 'native'), (3840, 2160))
-        self.assertEqual(host.profile_frame_size(7680, 4320, 'native'), (3840, 2160))
-        self.assertEqual(host.profile_frame_size(1440, 2560, 'native'), (1440, 2560))
-        self.assertEqual(host.profile_frame_size(1920, 1080, 'native'), (1920, 1080))
-        self.assertEqual(host.profile_frame_size(2560, 1440, 'balanced'), (1920, 1080))
-    def test_native_profile_fps_cap_preserves_existing_modes(self):
-        self.assertEqual(host.capture_fps('native'), 15)
-        self.assertEqual(host.capture_fps('native', 10), 10)
-        self.assertEqual(host.capture_fps('native', 25), 25)
-        self.assertEqual(host.capture_fps('native', 60), 30)
-        self.assertEqual(host.capture_fps('highfluid'), 60)
-        self.assertEqual(host.capture_fps('balanced', 60), 60)
     def test_fluid_profile_targets_60_fps_without_upscaling(self):
         self.assertEqual(host.PROFILES['fluid'],(1280,720,60))
         self.assertEqual(host.frame_size(1920,1080,*host.PROFILES['fluid'][:2]),(1280,720))

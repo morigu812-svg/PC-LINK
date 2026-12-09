@@ -153,10 +153,6 @@ class HostWindow:
             self.admin_note=tk.Label(outer,text='管理者権限で実行中' if is_windows_admin() else 'PC側でUACの承認が必要です。',
                 bg=BG,fg=MUTED,font=(FONT,10),anchor='w')
             self.admin_note.pack(fill='x')
-        self.screenroom_url=None
-        self.screenroom_button=ttk.Button(outer,text='Screenroom方式で画面共有',style='Quiet.TButton',
-            command=lambda: webbrowser.open(self.screenroom_url) if self.screenroom_url else None,state='disabled')
-        self.screenroom_button.pack(fill='x',pady=(9,0))
         ttk.Button(outer,text='PC-LINKのWebサイトを開く',style='Quiet.TButton',command=lambda:webbrowser.open(URL)).pack(fill='x',pady=(9,0))
         ttk.Button(self.setup,text='初回設定方法を開く',style='Quiet.TButton',command=lambda:webbrowser.open('https://github.com/morigu812-svg/PC-LINK#初回設定')).pack(fill='x',pady=(6,0))
         self.forget_button=ttk.Button(outer,text='保存した認証情報を削除',style='Quiet.TButton',command=self.forget,state='disabled')
@@ -288,8 +284,6 @@ class HostWindow:
         if self.cancel:
             self.cancel.set()
         self.stop_button.configure(state='disabled')
-        self.screenroom_url=None
-        self.screenroom_button.configure(state='disabled')
         self.status('stopped','通信と画面の共有を終了しています…')
 
     def forget(self):
@@ -317,10 +311,7 @@ class HostWindow:
         try:
             while True:
                 kind,value=self.events.get_nowait()
-                if kind=='screenroom_url':
-                    self.screenroom_url=value if self.cancel and not self.cancel.is_set() else None
-                    self.screenroom_button.configure(state='normal' if self.screenroom_url else 'disabled')
-                elif kind=='update_progress':
+                if kind=='update_progress':
                     self.update_note.configure(text=value)
                 elif kind=='update_current':
                     self.update_note.configure(text=value)
