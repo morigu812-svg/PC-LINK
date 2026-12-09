@@ -35,6 +35,12 @@ class SyntheticAudioTrack(AudioStreamTrack):
 
 class HostIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_authenticated_host_to_viewer_and_disconnect(self):
+        await self._run_connection(False)
+
+    async def test_authenticated_https_poll_to_viewer_and_disconnect(self):
+        await self._run_connection(True)
+
+    async def _run_connection(self, use_poll):
         waiting=asyncio.Event()
         frame=asyncio.Event()
         audio_frame=asyncio.Event()
@@ -99,12 +105,29 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     login=await client.post('/auth/login',headers={'Origin':origin},json={'password':PASSWORD})
                     self.assertEqual(login.status,200)
                     token=login.cookies[COOKIE].value
-                    ws=await client.ws_connect('/ws',headers={'Origin':origin,'Cookie':f'{COOKIE}={token}'})
-                    await ws.send_json({'type':'join'})
-                    self.assertEqual((await ws.receive_json(timeout=5))['type'],'approved')
+                    headers={'Origin':origin,'Cookie':f'{COOKIE}={token}'}
+                    if use_poll:
+                        joined=await client.post('/signal/poll/join',headers=headers,json={})
+                        self.assertEqual(joined.status,200)
+                        poll_id=(await joined.json())['id']
+                        first=await client.post('/signal/poll/read',headers=headers,json={'id':poll_id,'ack':0})
+                        self.assertEqual(first.status,200)
+                        self.assertEqual((await first.json())['messages'][0]['message']['type'],'approved')
+                    else:
+                        ws=await client.ws_connect('/ws',headers=headers)
+                        await ws.send_json({'type':'join'})
+                        self.assertEqual((await ws.receive_json(timeout=5))['type'],'approved')
                     await viewer.setLocalDescription(await viewer.createOffer())
-                    await ws.send_json({'type':'offer','sdp':viewer.localDescription.sdp})
-                    answer=await ws.receive_json(timeout=15)
+                    offer={'type':'offer','sdp':viewer.localDescription.sdp}
+                    if use_poll:
+                        posted=await client.post('/signal/poll/send',headers=headers,json={'id':poll_id,**offer})
+                        self.assertEqual(posted.status,200)
+                        response=await client.post('/signal/poll/read',headers=headers,json={'id':poll_id,'ack':1})
+                        self.assertEqual(response.status,200)
+                        answer=(await response.json())['messages'][0]['message']
+                    else:
+                        await ws.send_json(offer)
+                        answer=await ws.receive_json(timeout=15)
                     self.assertEqual(answer['type'],'answer')
                     await viewer.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type='answer'))
                     await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait(),audio_frame.wait(),motion_open.wait(),capabilities.wait()),20)
@@ -141,11 +164,16 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     channel.send('{"type":"quality","profile":"smooth"}')
                     await asyncio.sleep(.2)
                     self.assertEqual(capture.call_count,1)
-                    await ws.send_json({'type':'leave'})
+                    if use_poll:
+                        left=await client.post('/signal/poll/leave',headers=headers,json={'id':poll_id})
+                        self.assertEqual(left.status,200)
+                    else:
+                        await ws.send_json({'type':'leave'})
                     await asyncio.wait_for(task,10)
                     control.return_value.stop.assert_called()
                     self.assertTrue(any(kind=='stopped' for kind,_ in events))
-                    await ws.close()
+                    if not use_poll:
+                        await ws.close()
                 finally:
                     task.cancel()
                     await asyncio.gather(task,return_exceptions=True)

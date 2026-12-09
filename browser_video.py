@@ -114,7 +114,7 @@ start.onclick=async()=>{
     await peer.setLocalDescription(offer);
     if(!trickleEnabled)await gather(peer);
     if(run!==attempt||!state.valid())return;
-    if(!send('offer',{id,sdp:trickleEnabled?offer.sdp:peer.localDescription.sdp,...(trickleEnabled?{trickle:true}:{})}))throw Error('PCアプリに接続できません。');
+    if(!send('offer',{id,sdp:peer.localDescription.sdp,...(trickleEnabled?{trickle:true}:{})}))throw Error('PCアプリに接続できません。');
     state.sent=true;
     for(const candidate of state.out.splice(0))send('ice',{id,candidate});
     status.textContent='視聴端末に映像を接続中…';

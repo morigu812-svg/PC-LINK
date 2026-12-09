@@ -10,7 +10,7 @@ function setup({ready=false,profile='native',active='balanced',fps='60',send=tru
   const qualitySelector={value:profile,addEventListener(){}};
   const fpsSelector={value:fps,options:['auto','15','30','35','60'].map(value=>({value,disabled:false})),addEventListener(){}};
   const context=vm.createContext({qualitySelector,fpsSelector,qualitySupported:true,fpsSupported:true,
-    qualityProfiles:['balanced','native'],qualityProfile:active,ready,rawWanted:false,browserVideoActive:false,browserVideoPeer:null,
+    qualityProfiles:['balanced','native'],qualityProfile:active,ready,channelReady:ready,rawWanted:false,browserVideoActive:false,browserVideoPeer:null,
     capabilitiesReceived:true,capabilityAttempts:0,capabilityNextAt:0,qualityAckSupported:false,qualityPending:null,qualityRequest:0,nativeMaxFps:60,performance:{now:()=>100},
     dc:{readyState:'open',bufferedAmount:0,send(value){if(!send)throw Error('closed');sent.push(JSON.parse(value));}},
     localStorage:{setItem(k,v){saved[k]=v;}},$:id=>id==='fpsNote'?fpsNote:note});
@@ -60,11 +60,11 @@ test('no automatic downgrade rewrites or applies another profile',()=>{
   assert.doesNotMatch(source,/fallbackNative|poorSamples|goodSamples/);
   assert.doesNotMatch(source,/qualitySelector\.value\s*=\s*['"]smooth['"]/);
 });
-test('optional browser video requires confirmed regular connection and support',()=>{
+test('optional browser video requires authenticated control connection but not first native frame',()=>{
   const t=setup({ready:false});
   t.context.browserVideoSupported=true;t.context.browserVideoRequested=false;
   t.run('requestOptionalVideo()');assert.equal(t.sent.length,0);
-  t.context.ready=true;t.context.browserVideoSupported=false;
+  t.context.channelReady=true;t.context.browserVideoSupported=false;
   t.run('requestOptionalVideo()');assert.equal(t.sent.length,0);
   t.context.browserVideoSupported=true;
   t.run('requestOptionalVideo();requestOptionalVideo()');
