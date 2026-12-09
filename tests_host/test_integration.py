@@ -1,6 +1,6 @@
 import asyncio
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, AsyncMock
 from aiohttp.test_utils import TestClient, TestServer
 from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription, VideoStreamTrack, AudioStreamTrack
 from server import make_app, COOKIE
@@ -19,6 +19,10 @@ class SyntheticTrack(VideoStreamTrack):
     def __init__(self, *args, **kwargs):
         super().__init__()
         self.monitor={'left':0,'top':0,'width':640,'height':480}
+        self.single_monitor=True
+
+    def set_paused(self,paused):
+        self.paused=paused
 
 class SyntheticAudioTrack(AudioStreamTrack):
     def __init__(self,on_state):
@@ -59,6 +63,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         input_reply=asyncio.Event()
         audio_enabled=asyncio.Event()
         audio_disabled=asyncio.Event()
+        screenroom_unavailable=asyncio.Event()
         @motion.on('open')
         def on_motion_open():
             motion_open.set()
@@ -66,6 +71,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         def on_capability(value):
             import json
             data=json.loads(value)
+            if data.get('type')=='screenroom-unavailable':screenroom_unavailable.set()
             if data.get('type')=='capabilities' and data.get('motion') and data.get('cursorSync') and data.get('keyboardExtended') is True and data.get('cursor')=={'x':0.4,'y':0.6}:
                 capabilities.set()
             if data.get('type')=='input-ack' and data.get('ack')==99 and data.get('result')=='ok':
@@ -80,7 +86,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
             opened.set()
         async with TestClient(TestServer(make_app(PASSWORD))) as client:
             origin=str(client.make_url('/')).rstrip('/')
-            with patch.object(host,'audio_supported',return_value=True), patch.object(host,'SystemAudioTrack',side_effect=SyntheticAudioTrack) as audio, patch.object(host,'DesktopTrack',side_effect=SyntheticTrack) as capture, patch.object(host,'Control') as control, patch.object(host,'RTCPeerConnection',side_effect=lambda *a,**k:RTCPeerConnection(RTCConfiguration(iceServers=[]))):
+            with patch.object(host,'audio_supported',return_value=True), patch.object(host,'SystemAudioTrack',side_effect=SyntheticAudioTrack) as audio, patch.object(host,'DesktopTrack',side_effect=SyntheticTrack) as capture, patch.object(host,'Control') as control, patch.object(host,'RTCPeerConnection',side_effect=lambda *a,**k:RTCPeerConnection(RTCConfiguration(iceServers=[]))), patch.object(host.BrowserVideo,'start',new_callable=AsyncMock,side_effect=OSError('optional listener unavailable')) as optional_start:
                 control.return_value.cursor_snapshot.return_value={'x':0.4,'y':0.6}
                 control.return_value.handle.return_value='ok'
                 task=asyncio.create_task(host.run(origin,PASSWORD,notify=notify))
@@ -101,6 +107,11 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     await viewer.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type='answer'))
                     await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait(),audio_frame.wait(),motion_open.wait(),capabilities.wait()),20)
                     audio.assert_called_once()
+                    optional_start.assert_not_called()
+                    channel.send('{"type":"screenroom-hello"}')
+                    await asyncio.wait_for(screenroom_unavailable.wait(),5)
+                    optional_start.assert_awaited_once()
+                    self.assertEqual(viewer.connectionState,'connected')
                     channel.send('{"type":"audio","enabled":true}')
                     await asyncio.wait_for(audio_enabled.wait(),5)
                     channel.send('{"type":"audio","enabled":false}')

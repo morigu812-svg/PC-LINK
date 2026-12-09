@@ -23,12 +23,13 @@ from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSession
 from aiortc.mediastreams import MediaStreamError
 from pynput import keyboard, mouse
 from signaling import receive_messages
+from browser_video import BrowserVideo
 from system_audio import SystemAudioTrack, supported as audio_supported
 
 STUN = 'stun:stun.l.google.com:19302'
 PROFILES = {'smooth': (1280, 720, 30), 'fluid': (1280, 720, 60),
             'balanced': (1920, 1080, 30), 'highfluid': (1920, 1080, 60),
-            'detail': (1920, 1080, 20)}
+            'detail': (1920, 1080, 20), 'native': (3840, 2160, 15)}
 KEYS = {'Enter': 'enter', 'Backspace': 'backspace', 'Tab': 'tab', 'Escape': 'esc',
         'ArrowUp': 'up', 'ArrowDown': 'down', 'ArrowLeft': 'left', 'ArrowRight': 'right',
         'Delete': 'delete', 'Home': 'home', 'End': 'end', 'PageUp': 'page_up', 'PageDown': 'page_down', ' ': 'space'}
@@ -94,12 +95,28 @@ def frame_size(width, height, max_width, max_height):
     ratio = min(1, max_width / width, max_height / height)
     return max(2, int(width * ratio) // 2 * 2), max(2, int(height * ratio) // 2 * 2)
 
+def profile_frame_size(width, height, profile):
+    max_width, max_height, _ = PROFILES[profile]
+    if profile == 'native' and height > width:
+        max_width, max_height = max_height, max_width
+    return frame_size(width, height, max_width, max_height)
+
+
+def capture_fps(profile, override=None):
+    fps = override or PROFILES[profile][2]
+    # Screenroom-style detail mode: preserve source pixels, limit CPU and bandwidth.
+    return min(fps, 30) if profile == 'native' else fps
+
+
 class DesktopTrack(VideoStreamTrack):
     """Demand-driven capture: one fresh frame at a time, off the network loop."""
     def __init__(self, on_error=None):
         super().__init__()
         self.capture = None
         self.monitor = None
+        self.single_monitor = False
+        self.capture_gate = asyncio.Event()
+        self.capture_gate.set()
         self.on_error = on_error
         self.capture_closed = False
         self.profile = 'balanced'
@@ -113,6 +130,7 @@ class DesktopTrack(VideoStreamTrack):
         self.capture = mss.mss()
         if len(self.capture.monitors) < 2:
             raise RuntimeError('操作できるディスプレイがありません [DISPLAY]')
+        self.single_monitor = len(self.capture.monitors) == 2
         return dict(self.capture.monitors[1])
 
     async def prepare(self):
@@ -138,20 +156,29 @@ class DesktopTrack(VideoStreamTrack):
         self.next_frame = time.monotonic()
         return True
 
+    def set_paused(self, paused):
+        # Keep the existing RTP sender and track alive. Stop pulling screen frames
+        # while browser capture is active; resume without SDP renegotiation.
+        if paused:
+            self.capture_gate.clear()
+        else:
+            self.next_frame = time.monotonic()
+            self.capture_gate.set()
+
     def _capture_frame(self, profile):
         # mss must be opened, used and closed on the same worker thread.
-        max_w, max_h, _ = PROFILES[profile]
         shot = self.capture.grab(self.monitor)
         frame = av.VideoFrame.from_ndarray(np.asarray(shot), format='bgra')
-        w, h = frame_size(frame.width, frame.height, max_w, max_h)
+        w, h = profile_frame_size(frame.width, frame.height, profile)
         return frame.reformat(width=w, height=h, format='yuv420p')
 
     async def recv(self):
         if self.readyState != 'live' or self.monitor is None:
             raise MediaStreamError
-        _, _, profile_fps = PROFILES[self.profile]
-        fps = self.fps_limit or profile_fps
+        await self.capture_gate.wait()
+        fps = capture_fps(self.profile, self.fps_limit)
         await asyncio.sleep(max(0, self.next_frame - time.monotonic()))
+        await self.capture_gate.wait()
         if self.readyState != 'live':
             raise MediaStreamError
         now = time.monotonic()
@@ -183,6 +210,7 @@ class DesktopTrack(VideoStreamTrack):
 
     def stop(self):
         super().stop()
+        self.capture_gate.set()
         if not self.capture_closed:
             self.capture_closed = True
             self.executor.submit(self._close_capture)
@@ -366,6 +394,8 @@ async def run(url, password, *, notify=console_event):
     pc = None
     track = None
     audio_track = None
+    browser_video = None
+    browser_video_task = None
     control = None
     approved = False
     stop = asyncio.Event()
@@ -405,7 +435,7 @@ async def run(url, password, *, notify=console_event):
                 notify('waiting', '自動接続の待機中 · 画面はまだ共有されていません')
                 messages = asyncio.Queue(maxsize=16)
                 async def incoming():
-                    nonlocal pc, track, audio_track, control, approved, terminal_reason
+                    nonlocal pc, track, audio_track, browser_video, browser_video_task, control, approved, terminal_reason
                     while True:
                         d = await messages.get()
                         kind = d.get('type')
@@ -424,6 +454,30 @@ async def run(url, password, *, notify=console_event):
                             except Exception as exc:
                                 raise RuntimeError(f'画面収録または操作権限を確認してください [CAPTURE-INIT]: {type(exc).__name__}') from exc
                             channels = {}
+                            async def start_optional_video():
+                                nonlocal browser_video
+                                # No loopback listener, browser capture or extra negotiation
+                                # until the authenticated viewer has working video and controls.
+                                def send_screenroom(data):
+                                    ch = channels.get('control')
+                                    if ch is None or ch.readyState != 'open' or stop.is_set():
+                                        return False
+                                    ch.send(json.dumps(data))
+                                    return True
+                                candidate = BrowserVideo(send_screenroom, track.set_paused, notify)
+                                try:
+                                    await asyncio.wait_for(candidate.start(), timeout=5)
+                                    if stop.is_set() or not send_screenroom({'type': 'screenroom-available'}):
+                                        await candidate.close()
+                                        return
+                                    browser_video = candidate
+                                    candidate.viewer_message({'type': 'screenroom-hello'})
+                                except asyncio.CancelledError:
+                                    await candidate.close()
+                                    raise
+                                except Exception:
+                                    await candidate.close()
+                                    send_screenroom({'type': 'screenroom-unavailable'})
                             @pc.on('datachannel')
                             def channel(ch):
                                 if ch.label not in ('control', 'motion') or ch.label in channels or stop.is_set():
@@ -438,7 +492,7 @@ async def run(url, password, *, notify=console_event):
                                     return
                                 def capabilities():
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None}))
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None))}))
                                     except Exception:
                                         pass
                                 @ch.on('open')
@@ -448,6 +502,28 @@ async def run(url, password, *, notify=console_event):
                                     capabilities()
                                 @ch.on('message')
                                 def message(value):
+                                    nonlocal browser_video_task
+                                    if isinstance(value, str) and len(value) <= 64000 and '"screenroom-' in value:
+                                        try:
+                                            signal_data = json.loads(value)
+                                        except (ValueError, TypeError):
+                                            signal_data = None
+                                        if isinstance(signal_data, dict):
+                                            kind = signal_data.get('type')
+                                            if kind == 'screenroom-hello':
+                                                if (getattr(track, 'single_monitor', False) is True and
+                                                    callable(getattr(track, 'set_paused', None)) and
+                                                    not stop.is_set() and browser_video is None and
+                                                    (browser_video_task is None or browser_video_task.done())):
+                                                    browser_video_task = asyncio.create_task(start_optional_video())
+                                                return
+                                            if kind in ('screenroom-answer', 'screenroom-ready', 'screenroom-stop'):
+                                                if browser_video is not None:
+                                                    try:
+                                                        browser_video.viewer_message(signal_data)
+                                                    except Exception:
+                                                        browser_video.reset()
+                                                return
                                     if isinstance(value, str) and len(value) <= 256:
                                         try:
                                             data = json.loads(value)
@@ -548,6 +624,14 @@ async def run(url, password, *, notify=console_event):
     finally:
         if control:
             control.stop()
+        if browser_video_task is not None and not browser_video_task.done():
+            browser_video_task.cancel()
+            await asyncio.gather(browser_video_task, return_exceptions=True)
+        if browser_video:
+            try:
+                await browser_video.close()
+            except Exception:
+                pass
         if audio_track:
             audio_track.stop()
         if track:
