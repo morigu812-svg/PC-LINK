@@ -141,7 +141,7 @@ def valid_candidate(value):
     index = value.get('sdpMLineIndex')
     ufrag = value.get('usernameFragment')
     return (isinstance(candidate, str) and candidate.startswith('candidate:') and
-            0 < len(candidate) <= 2048 and '\\r' not in candidate and '\\n' not in candidate and
+            0 < len(candidate) <= 2048 and candidate.isprintable() and
             (mid is None or isinstance(mid, str) and len(mid) <= 128) and
             (index is None or type(index) is int and 0 <= index <= 32) and
             (mid is not None or index is not None) and

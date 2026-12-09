@@ -78,5 +78,6 @@ class BrowserVideoTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(valid_candidate(good))
         self.assertFalse(valid_candidate({'candidate':'not an ICE candidate','sdpMid':'0'}))
         self.assertFalse(valid_candidate({**good,'sdpMLineIndex':True}))
-        self.assertFalse(valid_candidate({**good,'candidate':'candidate:x\\nfoo'}))
+        self.assertFalse(valid_candidate({**good,'candidate':'candidate:x'+chr(10)+'foo'}))
+        self.assertFalse(valid_candidate({**good,'candidate':'candidate:x'+chr(13)+'foo'}))
         self.assertFalse(valid_candidate({**good,'extra':'not allowed'}))
