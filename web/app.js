@@ -91,7 +91,13 @@ try{
   if(['auto','smooth','fluid','balanced','highfluid','detail','native'].includes(pref))qualitySelector.value=pref;
 }catch{}
 try{const value=localStorage.getItem('pc-link-fps');if(value==='auto'||/^(?:[1-5][05]|60)$/.test(value||''))fpsSelector.value=value;}catch{}
+function syncFpsOptions(){
+  const native=qualitySelector.value==='native';
+  for(const option of fpsSelector.options)option.disabled=native&&Number(option.value)>30;
+  if(native&&Number(fpsSelector.value)>30)fpsSelector.value='auto';
+}
 function applyFps(){
+  syncFpsOptions();
   if(!fpsSupported||dc?.readyState!=='open')return;
   const value=fpsSelector.value==='auto'?'auto':Number(fpsSelector.value);
   try{dc.send(JSON.stringify({type:'fps',value}));}catch{}
@@ -104,14 +110,30 @@ function applyQuality(profile){
 }
 function setQuality(){
   poorSamples=goodSamples=0;
-  applyQuality(qualitySelector.value==='auto'?'balanced':qualitySelector.value);
-  if(qualitySupported)$('qualityNote').textContent=qualitySelector.value==='native'
-    ?'原解像度優先（最大4K）。標準15fps、手動設定でも最大30fps。'
+  syncFpsOptions();
+  const requested=qualitySelector.value;
+  // Establish working video and control at the standard profile before 4K.
+  const pending=requested==='native'&&!ready;
+  applyQuality(pending||requested==='auto'?'balanced':requested);
+  if(qualitySupported)$('qualityNote').textContent=requested==='native'
+    ?(pending?'標準画質で接続後、原画質へ切り替えます。':'原解像度優先（最大4K）。標準15fps、手動設定でも最大30fps。')
     :'選択した画質は接続中に変更できます。';
+}
+function fallbackNative(sendNow=true){
+  if(qualityProfile!=='native'||qualitySelector.value!=='native')return false;
+  // Persist a safe selection so automatic reconnect cannot re-enter a failing mode.
+  qualitySelector.value='balanced';
+  try{localStorage.setItem('pc-link-quality','balanced');}catch{}
+  syncFpsOptions();
+  const applied=sendNow&&applyQuality('balanced');
+  if(applied)applyFps();
+  $('qualityNote').textContent='原画質で映像が不安定になったため、1080pに戻しました。';
+  return applied;
 }
 qualitySelector.addEventListener('change',()=>{
   try{localStorage.setItem('pc-link-quality',qualitySelector.value);}catch{}
   setQuality();
+  applyFps();
 });
 function clearMotion(){
   if(moveRaf)cancelAnimationFrame(moveRaf);
@@ -279,6 +301,7 @@ function markReady(g){
     inputNote(inputAckSupported?'操作通信：応答確認に対応':'操作通信：接続済み');
     if(mode==='trackpad'||padVisible)requestCursor();
     ready=true;retryDelay=2;clearTimeout(timeout);
+    if(qualitySelector.value==='native'&&qualitySupported){setQuality();applyFps();}
     timeout=setTimeout(()=>{if(current(g))finish('接続時間の上限に達しました。再接続します。',true);},30*60*1000);
   }
 }
@@ -291,6 +314,10 @@ function scheduleRetry(){
   showAuth();
 }
 function finish(message='切断しました。',retry=false){
+  if(retry&&!message.startsWith('接続時間の上限')&&qualityProfile==='native'&&qualitySelector.value==='native'){
+    fallbackNative(false);
+    message+=' 原画質を解除して標準画質に戻します。';
+  }
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);retryTimer=null;
   clearInterval(inputTimer);inputTimer=null;inputHealth.reset();inputReceipts.reset();inputAckSupported=false;lastInputWarning=-Infinity;lastPlayAttempt=-Infinity;
   inputNote('操作通信を準備しています…');
@@ -351,9 +378,10 @@ async function startRtc(g){
         qualityProfiles=Array.isArray(data.quality)?data.quality:[];
         qualitySupported=qualityProfiles.includes('balanced');
         fpsSupported=data.fpsControl===true;fpsSelector.disabled=!fpsSupported;
-        qualitySelector.querySelector('[value="fluid"]').disabled=!qualityProfiles.includes('fluid');
-        qualitySelector.querySelector('[value="highfluid"]').disabled=!qualityProfiles.includes('highfluid');
-        qualitySelector.querySelector('[value="native"]').disabled=!qualityProfiles.includes('native');
+        for(const profile of ['fluid','highfluid','native']){
+          const option=qualitySelector.querySelector('[value="'+profile+'"]');
+          if(option)option.disabled=!qualityProfiles.includes(profile);
+        }
         if(['fluid','highfluid','native'].includes(qualitySelector.value)&&!qualityProfiles.includes(qualitySelector.value))qualitySelector.value='balanced';
         motionSupported=data.motion===true;
         audioCap=data.audio===true;renderAudio();
@@ -615,6 +643,12 @@ function watchInput(g){
     finish('PCの入力処理の応答が途切れました。再接続します。',true);return;
   }
   const health=inputHealth.inspect(now,{open:dc?.readyState==='open',canProbe:cursorSupported,bufferedAmount:dc?.bufferedAmount||0});
+  if(qualityProfile==='native'&&qualitySelector.value==='native'&&
+     inputHealth.lastFrame!==null&&now-inputHealth.lastFrame>=3500&&dc?.readyState==='open'){
+    if(!fallbackNative()){
+      finish('原画質で映像が停止しました。標準画質で再接続します。',true);return;
+    }
+  }
   if(health.restart){
     const reason=health.restart==='video'?'映像の受信が停止しました。':health.restart==='backlog'?'操作通信が混雑しています。':'PCの操作応答が停止しました。';
     finish(reason+'自動で再接続します。',true);return;
