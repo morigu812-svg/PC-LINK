@@ -54,3 +54,11 @@ test('optional browser video requires confirmed regular connection and support',
   t.run('requestOptionalVideo();requestOptionalVideo()');
   assert.deepEqual(t.sent,[{type:'screenroom-hello'}]);
 });
+test('saved 60fps settings do not affect initial connection',()=>{
+  const t=setup({ready:false,profile:'highfluid',fps:'60'});
+  t.context.qualityProfiles.push('highfluid');
+  t.run('setQuality();applyFps()');
+  assert.deepEqual(t.sent,[{type:'quality',profile:'balanced'},{type:'fps',value:'auto'}]);
+  t.context.ready=true;t.run('setQuality();applyFps()');
+  assert.deepEqual(t.sent.slice(-2),[{type:'quality',profile:'highfluid'},{type:'fps',value:60}]);
+});

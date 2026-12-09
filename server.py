@@ -178,6 +178,7 @@ def retire(s,room,reason,exclude=None):
     if room.ended:
         return
     room.ended=True
+    LOG.info('Session ended: phase=%s', room.phase)
     if s.room is room:
         s.room=None
     peers=[p for p in (room.host,room.viewer) if p is not None and p is not exclude]
@@ -273,13 +274,16 @@ async def websocket(request):
         elif kind=='join':
             token=request.cookies.get(COOKIE)
             if not origin_ok(request,True) or not s.valid(token):
+                LOG.info('Viewer join rejected: AUTH_REQUIRED')
                 await send(ws,type='error',code='AUTH_REQUIRED',message='本人認証が必要です。')
                 return ws
             candidate=s.room
             if candidate is None:
+                LOG.info('Viewer join rejected: HOST_OFFLINE')
                 await send(ws,type='error',code='HOST_OFFLINE',message='PCアプリの待機を待っています。')
                 return ws
             if candidate.phase!='waiting' or candidate.ended or candidate.host.closed:
+                LOG.info('Viewer join rejected: HOST_BUSY')
                 await send(ws,type='error',code='HOST_BUSY',message='PCは接続処理中です。')
                 return ws
             room=candidate
@@ -292,6 +296,7 @@ async def websocket(request):
                 return ws
             if not await send(ws,type='approved'):
                 return ws
+            LOG.info('Viewer approved: websocket')
         else:
             return ws
         async for msg in ws:
@@ -312,6 +317,7 @@ async def websocket(request):
                 room.phase='offered'
                 if not await send(room.host,type='offer',sdp=sdp):
                     break
+                LOG.info('WebRTC offer forwarded')
             elif kind=='answer' and role=='host' and room.phase=='offered':
                 sdp=data.get('sdp')
                 if not isinstance(sdp,str) or not 0<len(sdp)<=100000:
@@ -319,6 +325,7 @@ async def websocket(request):
                 room.phase='connected'
                 if not await send(room.viewer,type='answer',sdp=sdp):
                     break
+                LOG.info('WebRTC answer forwarded')
             else:
                 break
     except (asyncio.TimeoutError,ValueError,TypeError,ConnectionError,RuntimeError) as exc:
@@ -388,6 +395,7 @@ async def poll_join(request):
         s.pollers.pop(peer.id,None)
         return error('HOST_OFFLINE','PCとの接続が終了しました。',409)
     await peer.send_json({'type':'approved'})
+    LOG.info('Viewer approved: https')
     return web.json_response({'ok':True,'id':peer.id})
 
 async def poll_read(request):
@@ -440,6 +448,7 @@ async def poll_send(request):
     if not await send(room.host,type='offer',sdp=sdp) or room.ended:
         retire(s,room,'PCとの通信が切断されました。')
         return error('SESSION_ENDED','PCとの通信が切断されました。',410)
+    LOG.info('WebRTC offer forwarded: https')
     return web.json_response({'ok':True})
 
 async def poll_leave(request):

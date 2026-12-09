@@ -7,10 +7,10 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="PC-LINK">
 <title>PC-LINK — Remote Desktop</title>
-<link rel="stylesheet" href="/assets/style.css">
-<script src="/assets/touchpad.js" defer></script>
-<script src="/assets/keyboard.js" defer></script>
-<script src="/assets/app.js" defer></script>
+<link rel="stylesheet" href="/assets/style.css?v=20261209-connection-recovery">
+<script src="/assets/touchpad.js?v=20261209-connection-recovery" defer></script>
+<script src="/assets/keyboard.js?v=20261209-connection-recovery" defer></script>
+<script src="/assets/app.js?v=20261209-connection-recovery" defer></script>
 </head>
 <body>
 <header><div class="brand"><span class="mark" aria-hidden="true">↔</span><div><strong>PC-LINK</strong><small>Remote Desktop</small></div></div><div class="header-actions"><span class="tag">Preview 0.6.6</span><button id="logout" type="button" hidden>ログアウト</button></div></header>
@@ -20,6 +20,7 @@
 <form id="loginForm" class="panel" hidden><label for="password">本人用パスワード</label><input id="password" type="password" autocomplete="current-password" required maxlength="128"><button id="loginButton" type="submit" class="primary">本人認証</button><p class="hint">このブラウザの認証状態を30日間保存します。</p></form>
 <div class="panel transport-panel"><label for="transport">接続管理方式</label><select id="transport"><option value="websocket">WebSocket（標準）</option><option value="https">HTTPS（ポーリング）</option></select><p class="hint">使用が許可された通信方式を選んでください。映像と操作はどちらもWebRTCを利用します。</p></div>
 <p id="status" class="status" role="status" aria-live="polite">接続状態を確認しています…</p>
+<p id="lastConnectionError" class="hint" role="status" hidden></p>
 <p id="setupHelp" class="hint" hidden>初回設定がまだの場合は、<a href="https://github.com/morigu812-svg/PC-LINK#初回設定" target="_blank" rel="noopener noreferrer">設定方法</a>を確認してください。認証設定がない状態では接続できません。</p>
 <button id="refreshStatus" type="button">接続確認</button>
 <button id="connect" type="button" class="primary" hidden>接続する</button> <button id="cancelConnect" type="button" hidden>自動接続を中止</button>

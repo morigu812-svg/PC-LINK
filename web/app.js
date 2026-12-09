@@ -100,7 +100,7 @@ function syncFpsOptions(){
 function applyFps(){
   syncFpsOptions();
   if(!fpsSupported||dc?.readyState!=='open')return;
-  const value=fpsSelector.value==='auto'?'auto':Number(fpsSelector.value);
+  const value=!ready||fpsSelector.value==='auto'?'auto':Number(fpsSelector.value);
   try{dc.send(JSON.stringify({type:'fps',value}));}catch{}
 }
 fpsSelector.addEventListener('change',()=>{try{localStorage.setItem('pc-link-fps',fpsSelector.value);}catch{}applyFps();});
@@ -114,7 +114,7 @@ function setQuality(){
   syncFpsOptions();
   const requested=qualitySelector.value;
   // Establish working video and control at the standard profile before 4K.
-  const pending=requested==='native'&&!ready;
+  const pending=!ready;
   applyQuality(pending||requested==='auto'?'balanced':requested);
   if(qualitySupported)$('qualityNote').textContent=requested==='native'
     ?(pending?'標準画質で接続後、原画質へ切り替えます。':'原解像度優先（最大4K）。標準15fps、手動設定でも最大30fps。')
@@ -273,6 +273,9 @@ function setInputEnabled(on){
   keyboardForwarder?.update();
 }
 const say=s=>{status.textContent=s;};
+let connectionStep='本人認証';
+function rtcDetail(){return pc?'（WebRTC '+pc.connectionState+' / ICE '+pc.iceConnectionState+' / 操作 '+(dc?.readyState||'未接続')+' / 映像 '+video.readyState+'）':'';}
+function connectionProgress(step){connectionStep=step;if(!$('workspace').hidden)$('sessionStatus').textContent=step+'… · '+transportLabel();}
 const wsUrl=()=> (location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/ws';
 function showAuth(){
   $('loginForm').hidden=authenticated||!configured;
@@ -372,8 +375,10 @@ function markReady(g){
     inputNote(inputAckSupported?'操作通信：応答確認に対応':'操作通信：接続済み');
     if(mode==='trackpad'||padVisible)requestCursor();
     ready=true;retryDelay=2;clearTimeout(timeout);
+    setQuality();applyFps();
     requestOptionalVideo();
-    if(qualitySelector.value==='native'&&qualitySupported){setQuality();applyFps();}
+    connectionStep='接続完了';
+    const failure=$('lastConnectionError');if(failure)failure.hidden=true;
     timeout=setTimeout(()=>{if(current(g))finish('接続時間の上限に達しました。再接続します。',true);},30*60*1000);
   }
 }
@@ -386,6 +391,10 @@ function scheduleRetry(){
   showAuth();
 }
 function finish(message='切断しました。',retry=false){
+  if(retry){
+    const failure=$('lastConnectionError');
+    if(failure){failure.textContent='前回の接続結果：'+connectionStep+' — '+message+rtcDetail();failure.hidden=false;}
+  }
   if(retry&&!message.startsWith('接続時間の上限')&&qualityProfile==='native'&&qualitySelector.value==='native'){
     fallbackNative(false);
     message+=' 原画質を解除して標準画質に戻します。';
@@ -425,6 +434,7 @@ function ensureGathered(conn){
   });
 }
 async function startRtc(g){
+  connectionProgress('WebRTC設定を取得中');
   const config=await api('/config',{},20000);if(!current(g))return;
   const conn=new RTCPeerConnection({iceServers:config.iceServers});pc=conn;
   let disconnectTimer=null;
@@ -442,7 +452,7 @@ async function startRtc(g){
     motionDc=conn.createDataChannel('motion',{ordered:false,maxRetransmits:0});
     motionDc.onclose=motionDc.onerror=()=>{if(current(g))motionSupported=false;};
   }catch{}
-  dc.onopen=()=>{if(current(g)){channelReady=true;markReady(g);renderAudio();}};
+  dc.onopen=()=>{if(current(g)){channelReady=true;if(!videoReady)connectionProgress('映像の最初のフレームを待機中');markReady(g);renderAudio();}};
   dc.onmessage=e=>{
     if(!current(g)||typeof e.data!=='string'||e.data.length>64000)return;
     try{
@@ -521,9 +531,11 @@ async function startRtc(g){
     try{if('jitterBufferTarget' in e.receiver)e.receiver.jitterBufferTarget=50;}catch{}
     // The default connection keeps the original PC-LINK playback path.
     mainVideoStream=new MediaStream([e.track]);
+    connectionProgress('映像を受信中');
+    video.muted=true;video.playsInline=true;
     video.srcObject=mainVideoStream;
     startFrameWatch(g);
-    video.play().catch(()=>{if(current(g)&&video.srcObject===mainVideoStream){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
+    Promise.resolve(video.play()).catch(()=>{if(current(g)&&video.srcObject===mainVideoStream){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
   };
   conn.onconnectionstatechange=()=>{
     clearTimeout(disconnectTimer);disconnectTimer=null;
@@ -533,8 +545,9 @@ async function startRtc(g){
       disconnectTimer=setTimeout(()=>{if(current(g)&&conn.connectionState==='disconnected')finish('端末間の通信が切断されました。',true);},8000);
     }else if(['failed','closed'].includes(conn.connectionState))finish('端末間の通信が切断されました。',true);
   };
+  connectionProgress('端末間の接続候補を取得中');
   await conn.setLocalDescription(await conn.createOffer());await ensureGathered(conn);
-  if(!current(g))return;offerSent=true;await signal({type:'offer',sdp:conn.localDescription.sdp});
+  if(!current(g))return;offerSent=true;connectionProgress('PCの接続応答を待機中');await signal({type:'offer',sdp:conn.localDescription.sdp});
 }
 function handleSignalError(e,g){
   if(!current(g))return;
@@ -551,6 +564,7 @@ async function handleSignal(d,g){
     clearTimeout(timeout);timeout=setTimeout(()=>{if(current(g))finish('映像・操作通信の接続に失敗しました [WebRTC]。',true);},60000);
     await startRtc(g);
   }else if(d.type==='answer'&&offerSent&&pc){
+    connectionProgress('端末間WebRTC接続中');
     try{await pc.setRemoteDescription({type:'answer',sdp:d.sdp});}
     catch{throw new Error('接続情報を読み取れませんでした [RTC-ANSWER]。再接続します。');}
   }else if(d.type==='error'){
@@ -602,6 +616,7 @@ function connect(){
   clearTimeout(retryTimer);retryTimer=null;
   const g=++generation;
   activeTransport=transportSelector.value==='https'?'https':'websocket';
+  connectionStep='接続管理（'+transportLabel()+'）';
   setBusy(true);say('PCに接続しています… · '+transportLabel());
   if(activeTransport==='https'){
     timeout=setTimeout(()=>{if(current(g))finish('HTTPS接続の応答がありません。',true);},35000);
@@ -726,8 +741,15 @@ function watchInput(g){
   // leave the session permanently waiting for its own ready flag.
   observePlayback(g);
   if(dc?.readyState==='open'&&!channelReady){channelReady=true;markReady(g);renderAudio();}
-  if(!ready)return;
   const now=performance.now();
+  if(!ready){
+    // Safari may require a second playback attempt after the video track becomes live.
+    if(video.srcObject&&video.paused&&now-lastPlayAttempt>=2000){
+      lastPlayAttempt=now;
+      Promise.resolve(video.play()).catch(()=>{if(current(g))$('playVideo').hidden=false;});
+    }
+    return;
+  }
   if(inputReceipts.overdue(now)){
     finish('PCの入力処理の応答が途切れました。再接続します。',true);return;
   }
