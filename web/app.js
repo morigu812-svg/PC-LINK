@@ -85,6 +85,7 @@ let activeTransport='websocket',pollId=null,pollAbort=null;
 const transportSelector=$('transport');
 const qualitySelector=$('quality');
 const fpsSelector=$('fpsLimit');
+let browserVideoPeer=null,browserVideoId=null,browserVideoActive=false,browserVideoAwaiting=false,browserVideoTimer=null,mainVideoStream=null;
 let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
   const pref=localStorage.getItem('pc-link-quality');
@@ -135,17 +136,79 @@ qualitySelector.addEventListener('change',()=>{
   setQuality();
   applyFps();
 });
+function sendBrowserVideo(type,id,sdp){
+  if(dc?.readyState!=='open')return false;
+  try{dc.send(JSON.stringify({type,id,...(sdp?{sdp}:{})}));return true;}catch{return false;}
+}
+function displayPeer(){return browserVideoActive&&browserVideoPeer?browserVideoPeer:pc;}
+function attachDisplay(stream,g){
+  if(videoReady){release();videoReady=false;setInputEnabled(false);}
+  video.srcObject=stream;
+  statsPrevious=null;
+  startFrameWatch(g);
+  video.play().catch(()=>{if(current(g)){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
+}
+function closeBrowserVideo(notify=true,restore=true){
+  clearTimeout(browserVideoTimer);browserVideoTimer=null;
+  const peer=browserVideoPeer,id=browserVideoId,wasActive=browserVideoActive;
+  browserVideoPeer=browserVideoId=null;browserVideoActive=browserVideoAwaiting=false;
+  if(notify&&id)sendBrowserVideo('screenroom-stop',id);
+  try{peer?.close();}catch{}
+  qualitySelector.disabled=false;fpsSelector.disabled=!fpsSupported;
+  if(restore&&wasActive&&mainVideoStream){
+    const g=generation;
+    attachDisplay(mainVideoStream,g);
+    setQuality();applyFps();
+    $('qualityNote').textContent='従来の映像方式に戻しました。';
+    browserVideoTimer=setTimeout(()=>{if(current(g)&&!videoReady)finish('映像の再開に失敗しました。再接続します。',true);},12000);
+  }
+}
+async function startBrowserVideo(data,g){
+  if(!current(g)||!ready||!mainVideoStream||browserVideoPeer||
+      typeof data.id!=='string'||!/^[0-9a-f-]{36}$/.test(data.id)||
+      typeof data.sdp!=='string'||data.sdp.length>32000||!data.sdp.startsWith('v=0')){
+    if(typeof data.id==='string'&&/^[0-9a-f-]{36}$/.test(data.id))sendBrowserVideo('screenroom-stop',data.id);
+    return;
+  }
+  const peer=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+  browserVideoPeer=peer;browserVideoId=data.id;
+  const valid=()=>current(g)&&browserVideoPeer===peer;
+  browserVideoTimer=setTimeout(()=>{if(valid())closeBrowserVideo();},30000);
+  peer.onconnectionstatechange=()=>{if(valid()&&['failed','closed'].includes(peer.connectionState))closeBrowserVideo();};
+  peer.ontrack=event=>{
+    if(!valid()||event.track.kind!=='video')return;
+    const stream=event.streams[0]||new MediaStream([event.track]);
+    const show=()=>{
+      if(!valid()||browserVideoActive)return;
+      browserVideoActive=browserVideoAwaiting=true;
+      qualitySelector.disabled=true;fpsSelector.disabled=true;
+      $('qualityNote').textContent='Screenroom方式：ブラウザが画質とFPSを自動調整します。';
+      attachDisplay(stream,g);
+      clearTimeout(browserVideoTimer);
+      browserVideoTimer=setTimeout(()=>{if(valid()&&browserVideoAwaiting)closeBrowserVideo();},12000);
+    };
+    event.track.addEventListener('ended',()=>{if(valid())closeBrowserVideo();},{once:true});
+    if(event.track.muted)event.track.addEventListener('unmute',show,{once:true});
+    else show();
+  };
+  try{
+    await peer.setRemoteDescription({type:'offer',sdp:data.sdp});
+    if(!valid())return;
+    await peer.setLocalDescription(await peer.createAnswer());await ensureGathered(peer);
+    if(valid()&&!sendBrowserVideo('screenroom-answer',data.id,peer.localDescription.sdp))closeBrowserVideo();
+  }catch{if(valid())closeBrowserVideo();}
+}
 function clearMotion(){
   if(moveRaf)cancelAnimationFrame(moveRaf);
   moveRaf=0;pendingMove=null;
 }
 function updateStats(g){
   if(!current(g)||!pc||statsBusy)return;
-  const conn=pc;statsBusy=true;
+  const conn=displayPeer();statsBusy=true;
   (async()=>{
     try{
       const report=await conn.getStats();
-      if(!current(g)||pc!==conn)return;
+      if(!current(g)||displayPeer()!==conn)return;
       let inbound=null,pair=null,transport=null;
       report.forEach(r=>{
         if(r.type==='inbound-rtp'&&(r.kind==='video'||r.mediaType==='video'))inbound=r;
@@ -155,6 +218,7 @@ function updateStats(g){
       if(transport)pair=report.get(transport.selectedCandidatePairId)||pair;
       const width=video.videoWidth,height=video.videoHeight;
       const parts=[];
+      if(browserVideoActive)parts.push('Screenroom方式');
       if(width&&height)parts.push(width+'×'+height);
       const rtt=pair?.currentRoundTripTime;
       if(Number.isFinite(rtt)&&rtt>=0)parts.push('RTT '+Math.round(rtt*1000)+' ms');
@@ -181,7 +245,7 @@ function updateStats(g){
       if(localType==='relay'||remoteType==='relay')parts.push('TURN中継');
       else if(['host','srflx','prflx'].includes(localType)&&['host','srflx','prflx'].includes(remoteType))parts.push('P2P直接通信');
       $('streamStats').textContent=parts.join(' · ')||'映像を計測中…';
-      if(qualitySelector.value==='auto'&&qualitySupported&&ready&&videoReady){
+      if(!browserVideoActive&&qualitySelector.value==='auto'&&qualitySupported&&ready&&videoReady){
         const known=Number.isFinite(loss)||Number.isFinite(buffer);
         const poor=(Number.isFinite(loss)&&loss>.08)||(Number.isFinite(buffer)&&buffer>.3);
         const good=known&&!poor&&(!Number.isFinite(loss)||loss<.015)&&(!Number.isFinite(buffer)||buffer<.09);
@@ -301,6 +365,7 @@ function markReady(g){
     inputNote(inputAckSupported?'操作通信：応答確認に対応':'操作通信：接続済み');
     if(mode==='trackpad'||padVisible)requestCursor();
     ready=true;retryDelay=2;clearTimeout(timeout);
+    try{dc.send(JSON.stringify({type:'screenroom-hello'}));}catch{}
     if(qualitySelector.value==='native'&&qualitySupported){setQuality();applyFps();}
     timeout=setTimeout(()=>{if(current(g))finish('接続時間の上限に達しました。再接続します。',true);},30*60*1000);
   }
@@ -318,6 +383,7 @@ function finish(message='切断しました。',retry=false){
     fallbackNative(false);
     message+=' 原画質を解除して標準画質に戻します。';
   }
+  closeBrowserVideo(false,false);mainVideoStream=null;
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);retryTimer=null;
   clearInterval(inputTimer);inputTimer=null;inputHealth.reset();inputReceipts.reset();inputAckSupported=false;lastInputWarning=-Infinity;lastPlayAttempt=-Infinity;
   inputNote('操作通信を準備しています…');
@@ -371,9 +437,12 @@ async function startRtc(g){
   }catch{}
   dc.onopen=()=>{if(current(g)){channelReady=true;markReady(g);renderAudio();}};
   dc.onmessage=e=>{
-    if(!current(g)||typeof e.data!=='string'||e.data.length>1024)return;
+    if(!current(g)||typeof e.data!=='string'||e.data.length>64000)return;
     try{
       const data=JSON.parse(e.data);
+      if(data.type==='screenroom-offer'){void startBrowserVideo(data,g);return;}
+      if(data.type==='screenroom-stop'){if(data.id===browserVideoId)closeBrowserVideo(false);return;}
+      if(e.data.length>1024)return;
       if(data.type==='capabilities'){
         qualityProfiles=Array.isArray(data.quality)?data.quality:[];
         qualitySupported=qualityProfiles.includes('balanced');
@@ -440,9 +509,8 @@ async function startRtc(g){
     e.track.addEventListener('ended',()=>{if(current(g))finish('PCの映像が停止しました。',true);},{once:true});
     // A supported receiver may reduce buffering; never depend on this experimental setting.
     try{if('jitterBufferTarget' in e.receiver)e.receiver.jitterBufferTarget=50;}catch{}
-    video.srcObject=new MediaStream([e.track]);
-    startFrameWatch(g);
-    video.play().catch(()=>{if(current(g)){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
+    mainVideoStream=e.streams[0]||new MediaStream([e.track]);
+    if(!browserVideoActive)attachDisplay(mainVideoStream,g);
   };
   conn.onconnectionstatechange=()=>{
     clearTimeout(disconnectTimer);disconnectTimer=null;
@@ -595,6 +663,12 @@ function stopFrameWatch(){
 function freshFrame(g,now=performance.now()){
   if(!current(g)||!pc||!video.srcObject||document.hidden||video.paused||video.ended||video.readyState<2||!video.videoWidth)return;
   inputHealth.frame(now);
+  if(browserVideoAwaiting){
+    browserVideoAwaiting=false;clearTimeout(browserVideoTimer);browserVideoTimer=null;
+    if(!sendBrowserVideo('screenroom-ready',browserVideoId)){closeBrowserVideo();return;}
+  }else if(!browserVideoPeer&&browserVideoTimer){
+    clearTimeout(browserVideoTimer);browserVideoTimer=null;
+  }
   if(!videoReady){
     videoReady=true;
     $('screenPlaceholder').hidden=true;$('playVideo').hidden=true;
@@ -622,9 +696,10 @@ function startFrameWatch(g){
   stopFrameWatch();inputHealth.resetVideo();
   if(typeof video.requestVideoFrameCallback!=='function')return;
   frameWatchVideo=video;
+  const stream=video.srcObject;
   const onFrame=()=>{
     // An old callback must not clear the current session's callback handle.
-    if(!current(g)||!video.srcObject||frameWatchVideo!==video)return;
+    if(!current(g)||video.srcObject!==stream||frameWatchVideo!==video)return;
     frameWatch=null;lastPresentedAt=performance.now();
     freshFrame(g,lastPresentedAt);
     try{frameWatch=video.requestVideoFrameCallback(onFrame);}catch{frameWatchVideo=null;}
@@ -643,7 +718,10 @@ function watchInput(g){
     finish('PCの入力処理の応答が途切れました。再接続します。',true);return;
   }
   const health=inputHealth.inspect(now,{open:dc?.readyState==='open',canProbe:cursorSupported,bufferedAmount:dc?.bufferedAmount||0});
-  if(qualityProfile==='native'&&qualitySelector.value==='native'&&
+  if(browserVideoActive&&inputHealth.lastFrame!==null&&now-inputHealth.lastFrame>=3500){
+    closeBrowserVideo();return;
+  }
+  if(!browserVideoActive&&qualityProfile==='native'&&qualitySelector.value==='native'&&
      inputHealth.lastFrame!==null&&now-inputHealth.lastFrame>=3500&&dc?.readyState==='open'){
     if(!fallbackNative()){
       finish('原画質で映像が停止しました。標準画質で再接続します。',true);return;

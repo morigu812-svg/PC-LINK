@@ -23,6 +23,7 @@ from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSession
 from aiortc.mediastreams import MediaStreamError
 from pynput import keyboard, mouse
 from signaling import receive_messages
+from browser_video import BrowserVideo
 from system_audio import SystemAudioTrack, supported as audio_supported
 
 STUN = 'stun:stun.l.google.com:19302'
@@ -113,6 +114,7 @@ class DesktopTrack(VideoStreamTrack):
         super().__init__()
         self.capture = None
         self.monitor = None
+        self.single_monitor = False
         self.on_error = on_error
         self.capture_closed = False
         self.profile = 'balanced'
@@ -126,6 +128,7 @@ class DesktopTrack(VideoStreamTrack):
         self.capture = mss.mss()
         if len(self.capture.monitors) < 2:
             raise RuntimeError('操作できるディスプレイがありません [DISPLAY]')
+        self.single_monitor = len(self.capture.monitors) == 2
         return dict(self.capture.monitors[1])
 
     async def prepare(self):
@@ -377,6 +380,7 @@ async def run(url, password, *, notify=console_event):
     pc = None
     track = None
     audio_track = None
+    browser_video = None
     control = None
     approved = False
     stop = asyncio.Event()
@@ -416,7 +420,7 @@ async def run(url, password, *, notify=console_event):
                 notify('waiting', '自動接続の待機中 · 画面はまだ共有されていません')
                 messages = asyncio.Queue(maxsize=16)
                 async def incoming():
-                    nonlocal pc, track, audio_track, control, approved, terminal_reason
+                    nonlocal pc, track, audio_track, browser_video, control, approved, terminal_reason
                     while True:
                         d = await messages.get()
                         kind = d.get('type')
@@ -459,6 +463,15 @@ async def run(url, password, *, notify=console_event):
                                     capabilities()
                                 @ch.on('message')
                                 def message(value):
+                                    if browser_video is not None and isinstance(value, str) and len(value) <= 64000:
+                                        try:
+                                            signal_data = json.loads(value)
+                                            if isinstance(signal_data, dict) and signal_data.get('type') in (
+                                                'screenroom-hello', 'screenroom-answer', 'screenroom-ready', 'screenroom-stop'):
+                                                browser_video.viewer_message(signal_data)
+                                                return
+                                        except (ValueError, TypeError):
+                                            pass
                                     if isinstance(value, str) and len(value) <= 256:
                                         try:
                                             data = json.loads(value)
@@ -507,7 +520,23 @@ async def run(url, password, *, notify=console_event):
                                     control.stop()
                                     stop.set()
                             await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type='offer'))
-                            pc.addTrack(track)
+                            video_sender = pc.addTrack(track)
+                            # Native browser capture is opt-in and only for one display:
+                            # selecting another screen would invalidate input coordinates.
+                            if track.single_monitor:
+                                def send_screenroom(data):
+                                    ch = channels.get('control')
+                                    if ch is None or ch.readyState != 'open':
+                                        return False
+                                    ch.send(json.dumps(data))
+                                    return True
+                                def pause_screenroom(paused):
+                                    video_sender.replaceTrack(None if paused else track)
+                                browser_video = BrowserVideo(send_screenroom, pause_screenroom, notify)
+                                try:
+                                    await browser_video.start()
+                                except Exception:
+                                    browser_video = None  # existing desktop capture remains available
                             # Never add an unoffered audio transceiver (older viewers).
                             if audio_supported() and any(t.kind == 'audio' for t in pc.getTransceivers()):
                                 def audio_state(state):
@@ -559,6 +588,11 @@ async def run(url, password, *, notify=console_event):
     finally:
         if control:
             control.stop()
+        if browser_video:
+            try:
+                await browser_video.close()
+            except Exception:
+                pass
         if audio_track:
             audio_track.stop()
         if track:

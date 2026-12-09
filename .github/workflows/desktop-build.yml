@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - host.py
+      - browser_video.py
       - host_gui.py
       - direct_server.py
       - direct_capture.py
@@ -41,7 +42,7 @@ jobs:
           node-version: '22'
       - run: python -m pip install -r requirements-server.txt
       - run: python -m unittest discover -s tests -v
-      - run: python -m py_compile server.py signaling.py host.py host_gui.py system_audio.py direct_server.py direct_capture.py direct_gui.py
+      - run: python -m py_compile server.py signaling.py browser_video.py host.py host_gui.py system_audio.py direct_server.py direct_capture.py direct_gui.py
       - run: node --check web/app.js
       - run: node --check web/touchpad.js
       - run: node --check web/keyboard.js
@@ -89,7 +90,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --no-cache-dir -r requirements-host.txt "pyinstaller>=6.12,<7"
           python -m pip check
-          python -m py_compile host.py host_gui.py signaling.py system_audio.py direct_server.py direct_capture.py direct_gui.py
+          python -m py_compile browser_video.py host.py host_gui.py signaling.py system_audio.py direct_server.py direct_capture.py direct_gui.py
           python host_gui.py --self-test
           python -m unittest discover -s tests_host -v
       - name: Verify Intel Mac cryptography linkage
