@@ -30,19 +30,28 @@ test('native FPS options match the host cap',()=>{
   t.qualitySelector.value='balanced';t.run('setQuality()');
   assert.equal(t.fpsSelector.options.find(o=>o.value==='60').disabled,false);
 });
-test('native failure switches and persists standard profile',()=>{
-  const t=setup({ready:true,active:'native',fps:'15'});
-  assert.equal(t.run('fallbackNative()'),true);
-  assert.equal(t.qualitySelector.value,'balanced');
-  assert.equal(t.saved['pc-link-quality'],'balanced');
-  assert.equal(t.sent[0].profile,'balanced');
-  assert.match(t.note.textContent,/1080p/);
+test('failed native quality command retains the chosen profile',()=>{
+  const t=setup({ready:true,active:'native',fps:'15',send:false});
+  t.run('setQuality()');
+  assert.equal(t.qualitySelector.value,'native');
+  assert.equal(t.saved['pc-link-quality'],undefined);
+  assert.match(t.note.textContent,/設定は保持/);
 });
-test('failed quality send still prevents a native reconnect loop',()=>{
-  const t=setup({ready:true,active:'native',send:false});
-  assert.equal(t.run('fallbackNative()'),false);
-  assert.equal(t.saved['pc-link-quality'],'balanced');
-  assert.equal(t.qualitySelector.value,'balanced');
+test('unsupported quality keeps user selection without sending a different profile',()=>{
+  const t=setup({ready:true,profile:'highfluid',fps:'30'});
+  t.run('setQuality()');
+  assert.equal(t.qualitySelector.value,'highfluid');
+  assert.deepEqual(t.sent,[]);
+  assert.match(t.note.textContent,/対応していません/);
+});
+test('legacy automatic selection resolves to a fixed standard profile',()=>{
+  const t=setup({ready:true,profile:'auto',fps:'30'});
+  t.run('setQuality()');
+  assert.deepEqual(t.sent,[{type:'quality',profile:'balanced'}]);
+});
+test('no automatic downgrade rewrites or applies another profile',()=>{
+  assert.doesNotMatch(source,/fallbackNative|poorSamples|goodSamples/);
+  assert.doesNotMatch(source,/qualitySelector\.value\s*=\s*['"]smooth['"]/);
 });
 test('optional browser video requires confirmed regular connection and support',()=>{
   const t=setup({ready:false});

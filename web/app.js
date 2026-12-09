@@ -86,10 +86,11 @@ const transportSelector=$('transport');
 const qualitySelector=$('quality');
 const fpsSelector=$('fpsLimit');
 let browserVideoPeer=null,browserVideoId=null,browserVideoActive=false,browserVideoAwaiting=false,browserVideoTimer=null,mainVideoStream=null,browserVideoSupported=false,browserVideoRequested=false;
-let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
+let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
   const pref=localStorage.getItem('pc-link-quality');
-  if(['auto','smooth','fluid','balanced','highfluid','detail'].includes(pref))qualitySelector.value=pref;
+  if(['smooth','fluid','balanced','highfluid','detail','native'].includes(pref))qualitySelector.value=pref;
+  else qualitySelector.value='balanced';
 }catch{}
 try{const value=localStorage.getItem('pc-link-fps');if(value==='auto'||/^(?:[1-5][05]|60)$/.test(value||''))fpsSelector.value=value;}catch{}
 function syncFpsOptions(){
@@ -110,26 +111,24 @@ function applyQuality(profile){
   try{dc.send(JSON.stringify({type:'quality',profile}));qualityProfile=profile;return true;}catch{return false;}
 }
 function setQuality(){
-  poorSamples=goodSamples=0;
   syncFpsOptions();
-  const requested=qualitySelector.value;
-  // Establish working video and control at the standard profile before 4K.
-  const pending=!ready;
-  applyQuality(pending||requested==='auto'?'balanced':requested);
-  if(qualitySupported)$('qualityNote').textContent=requested==='native'
-    ?(pending?'標準画質で接続後、原画質へ切り替えます。':'原解像度優先（最大4K）。標準15fps、手動設定でも最大30fps。')
-    :'選択した画質は接続中に変更できます。';
-}
-function fallbackNative(sendNow=true){
-  if(qualityProfile!=='native'||qualitySelector.value!=='native')return false;
-  // Persist a safe selection so automatic reconnect cannot re-enter a failing mode.
-  qualitySelector.value='balanced';
-  try{localStorage.setItem('pc-link-quality','balanced');}catch{}
-  syncFpsOptions();
-  const applied=sendNow&&applyQuality('balanced');
-  if(applied)applyFps();
-  $('qualityNote').textContent='原画質で映像が不安定になったため、1080pに戻しました。';
-  return applied;
+  // Legacy saved "auto" means the fixed standard profile, never adaptive resolution.
+  const requested=qualitySelector.value==='auto'?'balanced':qualitySelector.value;
+  if(!qualitySupported)return;
+  // Keep a known-good initial connection; do not change the user's saved selection.
+  if(!ready){
+    applyQuality('balanced');
+    $('qualityNote').textContent='接続後に選択した画質を適用します。';
+    return;
+  }
+  if(!qualityProfiles.includes(requested)){
+    $('qualityNote').textContent='選択した画質にPCアプリが対応していません。設定は保持しています。PCアプリを更新してください。';
+    return;
+  }
+  const applied=applyQuality(requested);
+  $('qualityNote').textContent=applied
+    ?(requested==='native'?'原画質優先（最大4K）。画質設定は固定されます。':'選択した画質設定を維持します。')
+    :'画質の変更を送信できませんでした。設定は保持しています。再選択してください。';
 }
 qualitySelector.addEventListener('change',()=>{
   try{localStorage.setItem('pc-link-quality',qualitySelector.value);}catch{}
@@ -252,14 +251,7 @@ function updateStats(g){
       if(localType==='relay'||remoteType==='relay')parts.push('TURN中継');
       else if(['host','srflx','prflx'].includes(localType)&&['host','srflx','prflx'].includes(remoteType))parts.push('P2P直接通信');
       $('streamStats').textContent=parts.join(' · ')||'映像を計測中…';
-      if(!browserVideoActive&&qualitySelector.value==='auto'&&qualitySupported&&ready&&videoReady){
-        const known=Number.isFinite(loss)||Number.isFinite(buffer);
-        const poor=(Number.isFinite(loss)&&loss>.08)||(Number.isFinite(buffer)&&buffer>.3);
-        const good=known&&!poor&&(!Number.isFinite(loss)||loss<.015)&&(!Number.isFinite(buffer)||buffer<.09);
-        poorSamples=poor?poorSamples+1:0;goodSamples=good?goodSamples+1:0;
-        if(qualityProfile==='balanced'&&poorSamples>=6){if(applyQuality('smooth'))poorSamples=goodSamples=0;}
-        else if(qualityProfile==='smooth'&&goodSamples>=3){if(applyQuality('balanced'))poorSamples=goodSamples=0;}
-      }
+
     }catch{}finally{if(current(g))statsBusy=false;}
   })();
 }
@@ -395,10 +387,6 @@ function finish(message='切断しました。',retry=false){
     const failure=$('lastConnectionError');
     if(failure){failure.textContent='前回の接続結果：'+connectionStep+' — '+message+rtcDetail();failure.hidden=false;}
   }
-  if(retry&&!message.startsWith('接続時間の上限')&&qualityProfile==='native'&&qualitySelector.value==='native'){
-    fallbackNative(false);
-    message+=' 原画質を解除して標準画質に戻します。';
-  }
   closeBrowserVideo(false,false);mainVideoStream=null;browserVideoSupported=browserVideoRequested=false;
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);retryTimer=null;
   clearInterval(inputTimer);inputTimer=null;inputHealth.reset();inputReceipts.reset();inputAckSupported=false;lastInputWarning=-Infinity;lastPlayAttempt=-Infinity;
@@ -408,7 +396,7 @@ function finish(message='切断しました。',retry=false){
   stopFrameWatch();
   videoReady=false;channelReady=false;ready=false;keyboardExtended=false;remotePlatform='';
   clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
-  poorSamples=goodSamples=0;qualitySupported=motionSupported=cursorSupported=fpsSupported=false;fpsSelector.disabled=true;qualityProfiles=[];qualityProfile='balanced';pointerSeq=0;
+  qualitySupported=motionSupported=cursorSupported=fpsSupported=false;fpsSelector.disabled=true;qualityProfiles=[];qualityProfile='balanced';pointerSeq=0;
   cursor={x:.5,y:.5};cursorEpoch=0;cursorQuery=null;drawCursor();
   $('streamStats').textContent='';$('qualityNote').textContent='映像の解像度と速度を選択できます。';
   const oldWs=ws,oldPc=pc,oldDc=dc,oldMotion=motionDc,oldPoll=pollId;ws=pc=dc=motionDc=null;pollId=null;
@@ -471,7 +459,7 @@ async function startRtc(g){
           const option=qualitySelector.querySelector('[value="'+profile+'"]');
           if(option)option.disabled=!qualityProfiles.includes(profile);
         }
-        if(['fluid','highfluid','native'].includes(qualitySelector.value)&&!qualityProfiles.includes(qualitySelector.value))qualitySelector.value='balanced';
+        // Keep the selected profile even when an older host cannot apply it.
         motionSupported=data.motion===true;
         audioCap=data.audio===true;renderAudio();
         cursorSupported=data.cursorSync===true;
@@ -756,12 +744,6 @@ function watchInput(g){
   const health=inputHealth.inspect(now,{open:dc?.readyState==='open',canProbe:cursorSupported,bufferedAmount:dc?.bufferedAmount||0});
   if(browserVideoActive&&inputHealth.lastFrame!==null&&now-inputHealth.lastFrame>=3500){
     closeBrowserVideo();return;
-  }
-  if(!browserVideoActive&&qualityProfile==='native'&&qualitySelector.value==='native'&&
-     inputHealth.lastFrame!==null&&now-inputHealth.lastFrame>=3500&&dc?.readyState==='open'){
-    if(!fallbackNative()){
-      finish('原画質で映像が停止しました。標準画質で再接続します。',true);return;
-    }
   }
   if(health.restart){
     const reason=health.restart==='video'?'映像の受信が停止しました。':health.restart==='backlog'?'操作通信が混雑しています。':'PCの操作応答が停止しました。';
