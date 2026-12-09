@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../web/app.js'),'utf8');
-const section=source.slice(source.indexOf('function syncFpsOptions(){'),source.indexOf('function clearMotion(){'));
+const section=source.slice(source.indexOf('function syncFpsOptions(){'),source.indexOf('class RawFrameAssembler{'));
 function setup({ready=false,profile='native',active='balanced',fps='60',send=true}={}){
   const sent=[],saved={},note={};
   const qualitySelector={value:profile,addEventListener(){}};

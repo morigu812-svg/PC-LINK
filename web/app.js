@@ -85,6 +85,7 @@ let activeTransport='websocket',pollId=null,pollAbort=null;
 const transportSelector=$('transport');
 const qualitySelector=$('quality');
 const fpsSelector=$('fpsLimit');
+let rawChannel=null,rawSupported=false,rawWanted=false,rawActive=false,rawFrozen=false,rawTimer=null,rawNext=null,rawLastFrame=0;
 let browserVideoPeer=null,browserVideoId=null,browserVideoActive=false,browserVideoAwaiting=false,browserVideoTimer=null,mainVideoStream=null,browserVideoSupported=false,browserVideoRequested=false;
 let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
@@ -168,7 +169,7 @@ function closeBrowserVideo(notify=true,restore=true){
   }
 }
 async function startBrowserVideo(data,g){
-  if(!current(g)||!ready||!browserVideoSupported||!mainVideoStream||browserVideoPeer||
+  if(!current(g)||!ready||rawWanted||!browserVideoSupported||!mainVideoStream||browserVideoPeer||
       typeof data.id!=='string'||!/^[0-9a-f-]{36}$/.test(data.id)||
       typeof data.sdp!=='string'||data.sdp.length>32000||!data.sdp.startsWith('v=0')){
     if(typeof data.id==='string'&&/^[0-9a-f-]{36}$/.test(data.id))sendBrowserVideo('screenroom-stop',data.id);
@@ -204,17 +205,130 @@ async function startBrowserVideo(data,g){
     if(valid()&&!sendBrowserVideo('screenroom-answer',data.id,peer.localDescription.sdp))closeBrowserVideo();
   }catch{if(valid())closeBrowserVideo();}
 }
+
+// Raw RGB24 frames are assembled separately from the existing video decoder.
+class RawFrameAssembler{
+  constructor(){this.reset();}
+  reset(){this.frame=null;this.offset=0;}
+  begin(info){
+    if(this.frame)throw Error('unfinished frame');
+    const {width,height,bytes}=info;
+    if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||
+       width>4096||height>4096||width*height>3840*2160||bytes!==width*height*3)
+      throw Error('invalid raw frame');
+    this.frame={width,height,pixels:new Uint8Array(bytes)};this.offset=0;
+  }
+  append(data){
+    if(!this.frame||!(data instanceof ArrayBuffer)||data.byteLength<1||
+       data.byteLength>16384||this.offset+data.byteLength>this.frame.pixels.length)
+      throw Error('invalid raw chunk');
+    this.frame.pixels.set(new Uint8Array(data),this.offset);this.offset+=data.byteLength;
+    if(this.offset!==this.frame.pixels.length)return null;
+    const frame=this.frame;this.reset();return frame;
+  }
+}
+function rawCanvas(){return $('rawCanvas');}
+function rawButton(){return $('rawVideoToggle');}
+function updateRawButton(){
+  const button=rawButton();if(!button)return;
+  button.disabled=!ready||!rawSupported;
+  button.textContent=rawWanted?'通常映像に戻す':'非圧縮（RGB）に切替';
+  button.setAttribute('aria-pressed',String(rawWanted));
+}
+function closeRawVideo({restore=true,failed=false,message=''}={}){
+  clearTimeout(rawTimer);rawTimer=null;clearTimeout(rawNext);rawNext=null;
+  const ch=rawChannel,wasActive=rawActive||rawFrozen;
+  rawChannel=null;rawActive=false;
+  if(ch){try{if(ch.readyState==='open')ch.send('stop');}catch{}try{ch.close();}catch{}}
+  const canvas=rawCanvas(),note=$('rawVideoNote');
+  if(failed&&rawWanted){
+    // Keep selection and last raw frame; do not silently downgrade.
+    if(wasActive&&canvas){
+      canvas.hidden=false;video.hidden=true;rawFrozen=true;
+      release();videoReady=false;setInputEnabled(false);drawCursor();
+    }
+    if(note)note.textContent=message||'非圧縮映像が停止しました。「通常映像に戻す」で復帰できます。';
+    updateRawButton();return;
+  }
+  rawWanted=rawFrozen=false;
+  if(canvas){canvas.hidden=true;canvas.width=1;canvas.height=1;}
+  video.hidden=false;
+  if(restore&&wasActive&&mainVideoStream){
+    attachDisplay(mainVideoStream,generation);
+    syncDisplayRatio();
+    const g=generation;
+    rawTimer=setTimeout(()=>{if(current(g)&&!videoReady&&!rawWanted)finish('通常映像の再開に失敗しました。再接続します。',true);},12000);
+  }
+  if(note)note.textContent='通常映像（WebRTC圧縮）';
+  updateRawButton();
+}
+function startRawVideo(){
+  if(!ready||!rawSupported||!pc||rawWanted||!rawCanvas())return;
+  clearTimeout(rawTimer);rawTimer=null;
+  if(browserVideoPeer)closeBrowserVideo();
+  rawWanted=true;rawFrozen=false;updateRawButton();
+  const note=$('rawVideoNote'),g=generation,assembler=new RawFrameAssembler();
+  if(note)note.textContent='非圧縮映像を接続中（表示開始までは通常映像）';
+  let ch;
+  try{ch=pc.createDataChannel('raw-video',{ordered:true});ch.binaryType='arraybuffer';rawChannel=ch;}
+  catch{closeRawVideo({failed:true,message:'非圧縮チャンネルを作成できませんでした。'});return;}
+  const valid=()=>current(g)&&rawChannel===ch&&rawWanted;
+  const fail=message=>{if(valid())closeRawVideo({failed:true,message});};
+  const request=()=>{
+    if(!valid()||ch.readyState!=='open')return;
+    clearTimeout(rawTimer);rawTimer=setTimeout(()=>fail('非圧縮フレームの受信がタイムアウトしました。'),40000);
+    try{ch.send('frame');}catch{fail('非圧縮映像の要求を送れませんでした。');}
+  };
+  rawTimer=setTimeout(()=>fail('非圧縮チャンネルを開けませんでした。'),10000);
+  ch.onopen=request;
+  ch.onclose=()=>fail('非圧縮映像が停止しました。「通常映像に戻す」で復帰できます。');
+  ch.onerror=()=>fail('非圧縮通信でエラーが発生しました。');
+  ch.onmessage=event=>{
+    if(!valid())return;
+    try{
+      if(typeof event.data==='string'){
+        const info=JSON.parse(event.data);
+        if(info.type==='error'){fail(info.message);return;}
+        if(info.type!=='frame')throw Error('bad raw header');
+        assembler.begin(info);return;
+      }
+      const frame=assembler.append(event.data);if(!frame)return;
+      clearTimeout(rawTimer);rawTimer=null;
+      const canvas=rawCanvas(),context=canvas.getContext('2d',{alpha:false});
+      if(!context)throw Error('canvas unavailable');
+      if(canvas.width!==frame.width||canvas.height!==frame.height){canvas.width=frame.width;canvas.height=frame.height;}
+      const rgba=context.createImageData(frame.width,frame.height);
+      for(let i=0,j=0;i<frame.pixels.length;i+=3,j+=4){
+        rgba.data[j]=frame.pixels[i];rgba.data[j+1]=frame.pixels[i+1];rgba.data[j+2]=frame.pixels[i+2];rgba.data[j+3]=255;
+      }
+      context.putImageData(rgba,0,0);
+      const now=performance.now();
+      if(!rawActive){
+        rawActive=true;stopFrameWatch();video.hidden=true;canvas.hidden=false;
+        $('screenPlaceholder').hidden=true;$('playVideo').hidden=true;
+        ch.send('ready');syncDisplayRatio();
+      }
+      rawLastFrame=now;inputHealth.frame(now);
+      videoReady=true;markReady(g);
+      $('streamStats').textContent=frame.width+'×'+frame.height+' · 非圧縮RGB24 · '+(frame.pixels.length/1000000).toFixed(1)+' MB/枚';
+      if(note)note.textContent='非圧縮（RGB24） · 原寸画素・1枚ずつ送信';
+      rawNext=setTimeout(request,250);
+    }catch{fail('非圧縮フレームを表示できませんでした。');}
+  };
+}
+rawButton()?.addEventListener('click',()=>{if(rawWanted)closeRawVideo();else startRawVideo();});
+
 function clearMotion(){
   if(moveRaf)cancelAnimationFrame(moveRaf);
   moveRaf=0;pendingMove=null;
 }
 function updateStats(g){
-  if(!current(g)||!pc||statsBusy)return;
+  if(!current(g)||!pc||statsBusy||rawActive||rawFrozen)return;
   const conn=displayPeer();statsBusy=true;
   (async()=>{
     try{
       const report=await conn.getStats();
-      if(!current(g)||displayPeer()!==conn)return;
+      if(!current(g)||displayPeer()!==conn||rawActive||rawFrozen)return;
       let inbound=null,pair=null,transport=null;
       report.forEach(r=>{
         if(r.type==='inbound-rtp'&&(r.kind==='video'||r.mediaType==='video'))inbound=r;
@@ -369,6 +483,7 @@ function markReady(g){
     ready=true;retryDelay=2;clearTimeout(timeout);
     setQuality();applyFps();
     requestOptionalVideo();
+    updateRawButton();
     connectionStep='接続完了';
     const failure=$('lastConnectionError');if(failure)failure.hidden=true;
     timeout=setTimeout(()=>{if(current(g))finish('接続時間の上限に達しました。再接続します。',true);},30*60*1000);
@@ -387,6 +502,7 @@ function finish(message='切断しました。',retry=false){
     const failure=$('lastConnectionError');
     if(failure){failure.textContent='前回の接続結果：'+connectionStep+' — '+message+rtcDetail();failure.hidden=false;}
   }
+  closeRawVideo({restore:false});rawSupported=false;updateRawButton();
   closeBrowserVideo(false,false);mainVideoStream=null;browserVideoSupported=browserVideoRequested=false;
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);retryTimer=null;
   clearInterval(inputTimer);inputTimer=null;inputHealth.reset();inputReceipts.reset();inputAckSupported=false;lastInputWarning=-Infinity;lastPlayAttempt=-Infinity;
@@ -451,6 +567,7 @@ async function startRtc(g){
       if(e.data.length>1024)return;
       if(data.type==='capabilities'){
         browserVideoSupported=data.screenroomVideo===true;
+        rawSupported=data.rawVideo===true;updateRawButton();
         requestOptionalVideo();
         qualityProfiles=Array.isArray(data.quality)?data.quality:[];
         qualitySupported=qualityProfiles.includes('balanced');
@@ -677,7 +794,7 @@ function stopFrameWatch(){
   frameWatch=null;frameWatchVideo=null;
 }
 function freshFrame(g,now=performance.now()){
-  if(!current(g)||!pc||!video.srcObject||document.hidden||video.paused||video.ended||video.readyState<2||!video.videoWidth)return;
+  if(rawActive||rawFrozen||!current(g)||!pc||!video.srcObject||document.hidden||video.paused||video.ended||video.readyState<2||!video.videoWidth)return;
   inputHealth.frame(now);
   if(browserVideoAwaiting){
     browserVideoAwaiting=false;clearTimeout(browserVideoTimer);browserVideoTimer=null;
@@ -692,7 +809,7 @@ function freshFrame(g,now=performance.now()){
   }
 }
 function observePlayback(g){
-  if(!current(g)||!pc||!video.srcObject||video.paused||video.ended||video.readyState<2||!video.videoWidth)return;
+  if(rawActive||rawFrozen||!current(g)||!pc||!video.srcObject||video.paused||video.ended||video.readyState<2||!video.videoWidth)return;
   let count=null;
   try{
     const q=video.getVideoPlaybackQuality?.();
@@ -741,6 +858,10 @@ function watchInput(g){
   if(inputReceipts.overdue(now)){
     finish('PCの入力処理の応答が途切れました。再接続します。',true);return;
   }
+  if(rawActive||rawFrozen){
+    inputHealth.frame(now);
+    if(rawActive&&now-rawLastFrame>10000&&videoReady){release();videoReady=false;setInputEnabled(false);drawCursor();}
+  }
   const health=inputHealth.inspect(now,{open:dc?.readyState==='open',canProbe:cursorSupported,bufferedAmount:dc?.bufferedAmount||0});
   if(browserVideoActive&&inputHealth.lastFrame!==null&&now-inputHealth.lastFrame>=3500){
     closeBrowserVideo();return;
@@ -774,7 +895,8 @@ function watchInput(g){
 for(const event of ['playing','timeupdate','loadeddata','canplay'])video.addEventListener(event,()=>observePlayback(generation));
 $('playVideo').addEventListener('click',()=>{const g=generation;video.play().catch(()=>{if(current(g))$('sessionStatus').textContent='映像を再生できません [RTC-PLAY]。';});});
 function videoGeometry(){
-  return TouchpadGesture.fitVideoRect(video.getBoundingClientRect(),video.videoWidth,video.videoHeight);
+  const canvas=rawActive||rawFrozen?rawCanvas():null;
+  return canvas?TouchpadGesture.fitVideoRect(canvas.getBoundingClientRect(),canvas.width,canvas.height):TouchpadGesture.fitVideoRect(video.getBoundingClientRect(),video.videoWidth,video.videoHeight);
 }
 function pos(e,clamp=false){
   return TouchpadGesture.videoPoint(videoGeometry(),e.clientX,e.clientY,clamp);
@@ -893,9 +1015,9 @@ try{
   }
 }catch{}
 function syncDisplayRatio(){
-  if(video.videoWidth>0&&video.videoHeight>0){
-    remoteSurface.style.setProperty('--display-ratio',video.videoWidth+' / '+video.videoHeight);
-  }
+  const canvas=rawActive||rawFrozen?rawCanvas():null;
+  const width=canvas?canvas.width:video.videoWidth,height=canvas?canvas.height:video.videoHeight;
+  if(width>0&&height>0)remoteSurface.style.setProperty('--display-ratio',width+' / '+height);
   drawCursor();
 }
 function applyDisplaySize(value,manual,save=true){

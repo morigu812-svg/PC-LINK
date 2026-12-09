@@ -24,6 +24,7 @@ from aiortc.mediastreams import MediaStreamError
 from pynput import keyboard, mouse
 from signaling import receive_messages
 from browser_video import BrowserVideo
+from raw_video import RawVideoSession, validate_frame
 from system_audio import SystemAudioTrack, supported as audio_supported
 
 STUN = 'stun:stun.l.google.com:19302'
@@ -164,6 +165,15 @@ class DesktopTrack(VideoStreamTrack):
         else:
             self.next_frame = time.monotonic()
             self.capture_gate.set()
+
+    def _capture_raw_frame(self):
+        shot = self.capture.grab(self.monitor)
+        return shot.width, shot.height, validate_frame(shot.width, shot.height, shot.rgb)
+
+    async def capture_raw(self):
+        if self.capture_closed or self.monitor is None:
+            raise MediaStreamError
+        return await asyncio.get_running_loop().run_in_executor(self.executor, self._capture_raw_frame)
 
     def _capture_frame(self, profile):
         # mss must be opened, used and closed on the same worker thread.
@@ -396,6 +406,7 @@ async def run(url, password, *, notify=console_event):
     audio_track = None
     browser_video = None
     browser_video_task = None
+    raw_video = None
     control = None
     approved = False
     stop = asyncio.Event()
@@ -435,7 +446,7 @@ async def run(url, password, *, notify=console_event):
                 notify('waiting', '自動接続の待機中 · 画面はまだ共有されていません')
                 messages = asyncio.Queue(maxsize=16)
                 async def incoming():
-                    nonlocal pc, track, audio_track, browser_video, browser_video_task, control, approved, terminal_reason
+                    nonlocal pc, track, audio_track, browser_video, browser_video_task, raw_video, control, approved, terminal_reason
                     while True:
                         d = await messages.get()
                         kind = d.get('type')
@@ -480,6 +491,24 @@ async def run(url, password, *, notify=console_event):
                                     send_screenroom({'type': 'screenroom-unavailable'})
                             @pc.on('datachannel')
                             def channel(ch):
+                                nonlocal raw_video
+                                if ch.label == 'raw-video':
+                                    if (stop.is_set() or channels.get('control') is None or
+                                            channels['control'].readyState != 'open' or
+                                            not callable(getattr(track, 'capture_raw', None)) or
+                                            (raw_video is not None and not raw_video.closed)):
+                                        ch.close()
+                                        return
+                                    if browser_video is not None and browser_video.active_id is not None:
+                                        browser_video.reset()
+                                    raw_video = session_raw = RawVideoSession(ch, track.capture_raw, track.set_paused)
+                                    @ch.on('message')
+                                    def raw_message(value):
+                                        session_raw.message(value)
+                                    @ch.on('close')
+                                    def raw_closed():
+                                        session_raw.close()
+                                    return
                                 if ch.label not in ('control', 'motion') or ch.label in channels or stop.is_set():
                                     ch.close()
                                     return
@@ -492,7 +521,7 @@ async def run(url, password, *, notify=console_event):
                                     return
                                 def capabilities():
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None))}))
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None)), 'rawVideo': callable(getattr(track, 'capture_raw', None)) and callable(getattr(track, 'set_paused', None))}))
                                     except Exception:
                                         pass
                                 @ch.on('open')
@@ -624,6 +653,8 @@ async def run(url, password, *, notify=console_event):
     finally:
         if control:
             control.stop()
+        if raw_video is not None:
+            raw_video.close()
         if browser_video_task is not None and not browser_video_task.done():
             browser_video_task.cancel()
             await asyncio.gather(browser_video_task, return_exceptions=True)
