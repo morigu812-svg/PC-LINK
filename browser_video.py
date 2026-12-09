@@ -17,7 +17,7 @@ HTML = """<!doctype html><html lang="ja"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PC-LINK · Screenroom映像</title>
 <style>body{font:16px system-ui;background:#151a22;color:#f5f7fa;max-width:580px;margin:60px auto;padding:24px}button{font:inherit;padding:12px 18px;margin-right:8px}p{line-height:1.7}</style>
-<h1>Screenroom映像</h1><p>接続済みのPC-LINK端末へ、このPCの画面を直接共有します。ブラウザの画面選択で「画面全体」を選んでください。タブやウィンドウの共有は遠隔操作位置が合わないため利用できません。</p>
+<h1>Screenroom映像</h1><p>PC-LINKの優先映像方式です。接続済みのPC-LINK端末へ、このPCの画面を直接共有します。ブラウザの画面選択で「画面全体」を選んでください。タブやウィンドウの共有は遠隔操作位置が合わないため利用できません。</p>
 <button id="start" disabled>画面共有を開始</button><button id="stop" disabled>停止</button><p id="status" role="status">PCアプリに接続中…</p><script src="app.js" defer></script></html>"""
 
 SCRIPT = r"""'use strict';

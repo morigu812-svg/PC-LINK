@@ -6,7 +6,9 @@ import platform
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
+from urllib.parse import urlsplit
 from tkinter import ttk, messagebox
 import webbrowser
 import keyring
@@ -72,6 +74,35 @@ async def session(password, events, cancel):
         task.cancel()
         stopper.cancel()
         await asyncio.gather(task,stopper,return_exceptions=True)
+
+class ScreenroomPageLauncher:
+    """Open the authenticated local sharing page, never grant capture permission."""
+    def __init__(self, opener=None, clock=None):
+        self.opener = opener or webbrowser.open
+        self.clock = clock or time.monotonic
+        self.last_url = None
+        self.last_attempt = None
+
+    def open(self, url, *, automatic=False):
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or
+                    parsed.port is None or parsed.username or parsed.password or
+                    parsed.query or parsed.fragment or not parsed.path.endswith('/')):
+                return False
+        except (TypeError, ValueError):
+            return False
+        now = self.clock()
+        if automatic and (url == self.last_url or
+                self.last_attempt is not None and now - self.last_attempt < 30):
+            return False
+        self.last_url = url
+        self.last_attempt = now
+        try:
+            return bool(self.opener(url, new=2))
+        except Exception:
+            return False
+
 
 class HostWindow:
     def __init__(self,root):
@@ -154,9 +185,15 @@ class HostWindow:
                 bg=BG,fg=MUTED,font=(FONT,10),anchor='w')
             self.admin_note.pack(fill='x')
         self.screenroom_url=None
+        self.screenroom_launcher=ScreenroomPageLauncher()
+        self.screenroom_default=tk.BooleanVar(value=True)
+        tk.Checkbutton(outer,text='Webページ方式を優先（接続時に自動で開く）',
+            variable=self.screenroom_default,bg=BG,fg=TEXT,selectcolor=PANEL,
+            activebackground=BG,activeforeground=TEXT,anchor='w',
+            font=(FONT,10),command=self.screenroom_preference_changed).pack(fill='x',pady=(9,0))
         self.screenroom_button=ttk.Button(outer,text='Screenroom方式で画面共有',style='Primary.TButton',
-            command=lambda: webbrowser.open(self.screenroom_url) if self.screenroom_url else None,state='disabled')
-        self.screenroom_button.pack(fill='x',pady=(9,0))
+            command=self.open_screenroom_page,state='disabled')
+        self.screenroom_button.pack(fill='x',pady=(4,0))
         ttk.Button(outer,text='PC-LINKのWebサイトを開く',style='Quiet.TButton',command=lambda:webbrowser.open(URL)).pack(fill='x',pady=(9,0))
         ttk.Button(self.setup,text='初回設定方法を開く',style='Quiet.TButton',command=lambda:webbrowser.open('https://github.com/morigu812-svg/PC-LINK#初回設定')).pack(fill='x',pady=(6,0))
         self.forget_button=ttk.Button(outer,text='保存した認証情報を削除',style='Quiet.TButton',command=self.forget,state='disabled')
@@ -313,6 +350,20 @@ class HostWindow:
         if not self.thread or not self.thread.is_alive():
             self.root.destroy()
 
+    def open_screenroom_page(self, automatic=False, expected_url=None):
+        url=self.screenroom_url
+        if (not url or self.closing or not self.cancel or self.cancel.is_set() or
+                (expected_url is not None and url != expected_url) or
+                (automatic and not self.screenroom_default.get())):
+            return
+        opened=self.screenroom_launcher.open(url,automatic=automatic)
+        if not opened and not automatic:
+            messagebox.showinfo('Screenroom','ブラウザを開けませんでした。もう一度お試しください。',parent=self.root)
+
+    def screenroom_preference_changed(self):
+        if self.screenroom_default.get():
+            self.open_screenroom_page(automatic=True)
+
     def poll(self):
         try:
             while True:
@@ -320,6 +371,11 @@ class HostWindow:
                 if kind=='screenroom_url':
                     self.screenroom_url=value if self.cancel and not self.cancel.is_set() else None
                     self.screenroom_button.configure(state='normal' if self.screenroom_url else 'disabled')
+                    if self.screenroom_url and self.screenroom_default.get():
+                        # Defer until the event queue is drained; a disconnected
+                        # session must not open its now-expired sharing page.
+                        url=self.screenroom_url
+                        self.root.after_idle(lambda expected=url:self.open_screenroom_page(automatic=True,expected_url=expected))
                 elif kind=='update_progress':
                     self.update_note.configure(text=value)
                 elif kind=='update_current':

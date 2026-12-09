@@ -618,7 +618,7 @@ function finish(message='切断しました。',retry=false){
   }
   closeRawVideo({restore:false});rawSupported=false;updateRawButton();
   closeBrowserVideo(false,false);mainVideoStream=null;browserVideoSupported=browserVideoRequested=false;
-  screenroomNote('通常映像で接続後、Screenroom映像に切替できます。');
+  screenroomNote('Webページ方式（優先）。画面共有の許可までは通常映像を使用します。');
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);retryTimer=null;
   clearInterval(inputTimer);inputTimer=null;inputHealth.reset();inputReceipts.reset();inputAckSupported=false;lastInputWarning=-Infinity;lastPlayAttempt=-Infinity;
   inputNote('操作通信を準備しています…');
@@ -679,7 +679,7 @@ async function startRtc(g){
       const data=JSON.parse(e.data);
       if(data.type==='screenroom-offer'){startBrowserVideo(data,g).catch(()=>closeBrowserVideo());return;}
       if(data.type==='screenroom-ice'){if(data.id===browserVideoId)queueBrowserIce(browserVideoIce,data.candidate);return;}
-      if(data.type==='screenroom-available'){if(!browserVideoPeer&&!rawWanted){screenroomNote('PCアプリの「Screenroom方式で画面共有」から画面全体を許可してください。');if(!videoReady)connectionProgress('操作通信接続済み・映像待機中');}return;}
+      if(data.type==='screenroom-available'){if(!browserVideoPeer&&!rawWanted){screenroomNote('Webページ方式（優先）：PCで開いた共有ページから画面全体を許可してください。自動で開かない場合はPCアプリの共有ボタンを押してください。');if(!videoReady)connectionProgress('操作通信接続済み・映像待機中');}return;}
       if(data.type==='screenroom-unavailable'){screenroomNote('Screenroom映像を開始できません。通常映像は利用できます。');return;}
       if(data.type==='screenroom-stop'){if(data.id===browserVideoId)closeBrowserVideo(false);return;}
       if(e.data.length>1024)return;
