@@ -64,7 +64,7 @@ start.onclick=async()=>{
   const run=++attempt;start.disabled=true;stop.disabled=false;
   try{
     // Same capture constraints as Screenroom, with full-screen selection required for input mapping.
-    const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:15,max:30},displaySurface:'monitor'},audio:false});
+    const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:60,max:60},displaySurface:'monitor'},audio:false});
     if(run!==attempt||socket.readyState!==WebSocket.OPEN){stream.getTracks().forEach(t=>t.stop());return;}
     local=stream;
     const track=stream.getVideoTracks()[0];

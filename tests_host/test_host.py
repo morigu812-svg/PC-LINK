@@ -142,7 +142,7 @@ class InputTests(unittest.TestCase):
 
 class QualityTests(unittest.TestCase):
     def test_native_profile_preserves_source_pixels_with_bounded_resolution(self):
-        self.assertEqual(host.PROFILES['native'], (3840, 2160, 15))
+        self.assertEqual(host.PROFILES['native'], (3840, 2160, 30))
         self.assertEqual(host.profile_frame_size(2560, 1440, 'native'), (2560, 1440))
         self.assertEqual(host.profile_frame_size(3840, 2160, 'native'), (3840, 2160))
         self.assertEqual(host.profile_frame_size(7680, 4320, 'native'), (3840, 2160))
@@ -150,10 +150,10 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(host.profile_frame_size(1920, 1080, 'native'), (1920, 1080))
         self.assertEqual(host.profile_frame_size(2560, 1440, 'balanced'), (1920, 1080))
     def test_native_profile_fps_cap_preserves_existing_modes(self):
-        self.assertEqual(host.capture_fps('native'), 15)
+        self.assertEqual(host.capture_fps('native'), 30)
         self.assertEqual(host.capture_fps('native', 10), 10)
         self.assertEqual(host.capture_fps('native', 25), 25)
-        self.assertEqual(host.capture_fps('native', 60), 30)
+        self.assertEqual(host.capture_fps('native', 60), 60)
         self.assertEqual(host.capture_fps('highfluid'), 60)
         self.assertEqual(host.capture_fps('balanced', 60), 60)
     def test_fluid_profile_targets_60_fps_without_upscaling(self):
@@ -164,6 +164,16 @@ class QualityTests(unittest.TestCase):
         host.configure_video_encoder()
         self.assertEqual((h264.DEFAULT_BITRATE,h264.MAX_BITRATE,h264.MAX_FRAME_RATE),(8_000_000,24_000_000,60))
         self.assertEqual((vpx.DEFAULT_BITRATE,vpx.MAX_BITRATE,vpx.MAX_FRAME_RATE),(6_000_000,16_000_000,60))
+    def test_encoder_rebuilds_only_when_needed(self):
+        from types import SimpleNamespace
+        from video_encoder import needs_reconfigure
+        codec = SimpleNamespace(width=1920,height=1080,bit_rate=8_000_000)
+        frame = SimpleNamespace(width=1920,height=1080)
+        self.assertFalse(needs_reconfigure(codec,frame,7_000_000,.2))
+        self.assertTrue(needs_reconfigure(codec,frame,7_000_000,1.1))
+        self.assertTrue(needs_reconfigure(codec,frame,4_000_000,.1))
+        self.assertFalse(needs_reconfigure(codec,frame,8_200_000,2))
+        self.assertTrue(needs_reconfigure(codec,SimpleNamespace(width=3840,height=2160),8_000_000,.1))
     def test_frame_sizes_preserve_aspect_and_never_upscale(self):
         self.assertEqual(host.frame_size(3840,2160,1920,1080),(1920,1080))
         self.assertEqual(host.frame_size(1920,1080,1280,720),(1280,720))

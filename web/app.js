@@ -87,7 +87,7 @@ const qualitySelector=$('quality');
 const fpsSelector=$('fpsLimit');
 let rawChannel=null,rawSupported=false,rawWanted=false,rawActive=false,rawFrozen=false,rawTimer=null,rawNext=null,rawLastFrame=0;
 let browserVideoPeer=null,browserVideoId=null,browserVideoActive=false,browserVideoAwaiting=false,browserVideoTimer=null,mainVideoStream=null,browserVideoSupported=false,browserVideoRequested=false;
-let capabilitiesReceived=false,capabilityAttempts=0,capabilityNextAt=0,qualityAckSupported=false,qualityPending=null,qualityRequest=0;
+let capabilitiesReceived=false,capabilityAttempts=0,capabilityNextAt=0,qualityAckSupported=false,qualityPending=null,qualityRequest=0,nativeMaxFps=30;
 let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
   const pref=localStorage.getItem('pc-link-quality');
@@ -96,9 +96,12 @@ try{
 }catch{}
 try{const value=localStorage.getItem('pc-link-fps');if(value==='auto'||/^(?:[1-5][05]|60)$/.test(value||''))fpsSelector.value=value;}catch{}
 function syncFpsOptions(){
-  const native=qualitySelector.value==='native';
-  for(const option of fpsSelector.options)option.disabled=native&&Number(option.value)>30;
-  if(native&&Number(fpsSelector.value)>30)fpsSelector.value='auto';
+  // Never rewrite a manually selected FPS because the resolution changed.
+  for(const option of fpsSelector.options)option.disabled=false;
+  const hint=$('fpsNote');
+  if(hint)hint.textContent=qualitySelector.value==='native'&&capabilitiesReceived&&nativeMaxFps<60
+    ?'現在のPCアプリは原画質で最大'+nativeMaxFps+'fps。60fps対応版に更新してください。設定値は保持します。'
+    :'目標の上限です。実際のFPSは通信とPCの処理速度で変わります。';
 }
 function applyFps(){
   syncFpsOptions();
@@ -289,7 +292,7 @@ function rawButton(){return $('rawVideoToggle');}
 function updateRawButton(){
   const button=rawButton();if(!button)return;
   button.disabled=!ready||!rawSupported;
-  button.textContent=rawWanted?'通常映像に戻す':'非圧縮（RGB）に切替';
+  button.textContent=rawWanted?'通常映像に戻す':'非圧縮（RGB・最大1fps）に切替';
   button.setAttribute('aria-pressed',String(rawWanted));
 }
 function closeRawVideo({restore=true,failed=false,message=''}={}){
@@ -572,7 +575,7 @@ function finish(message='切断しました。',retry=false){
   stopFrameWatch();
   videoReady=false;channelReady=false;ready=false;keyboardExtended=false;remotePlatform='';
   clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
-  capabilitiesReceived=qualityAckSupported=false;capabilityAttempts=capabilityNextAt=0;qualityPending=null;qualityRequest=0;
+  capabilitiesReceived=qualityAckSupported=false;capabilityAttempts=capabilityNextAt=0;qualityPending=null;qualityRequest=0;nativeMaxFps=30;
   qualitySupported=motionSupported=cursorSupported=fpsSupported=false;fpsSelector.disabled=true;qualityProfiles=[];qualityProfile='balanced';pointerSeq=0;
   cursor={x:.5,y:.5};cursorEpoch=0;cursorQuery=null;drawCursor();
   $('streamStats').textContent='';$('qualityNote').textContent='映像の解像度と速度を選択できます。';
@@ -631,9 +634,10 @@ async function startRtc(g){
         rawSupported=data.rawVideo===true;updateRawButton();
         requestOptionalVideo();
         capabilitiesReceived=true;qualityAckSupported=data.qualityAck===true;
+        nativeMaxFps=data.nativeMaxFps===60?60:30;
         qualityProfiles=Array.isArray(data.quality)?data.quality:[];
         qualitySupported=qualityProfiles.includes('balanced');
-        fpsSupported=data.fpsControl===true;fpsSelector.disabled=!fpsSupported;
+        fpsSupported=data.fpsControl===true;fpsSelector.disabled=!fpsSupported||alternateVideoSelected();
         // Profiles stay selectable; unsupported hosts are reported without resetting preferences.
         qualitySelector.disabled=false;
         // Keep the selected profile even when an older host cannot apply it.

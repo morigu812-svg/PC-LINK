@@ -6,16 +6,16 @@ const vm=require('node:vm');
 const source=fs.readFileSync(require('node:path').join(__dirname,'../web/app.js'),'utf8');
 const section=source.slice(source.indexOf('function syncFpsOptions(){'),source.indexOf('class RawFrameAssembler{'));
 function setup({ready=false,profile='native',active='balanced',fps='60',send=true}={}){
-  const sent=[],saved={},note={};
+  const sent=[],saved={},note={},fpsNote={};
   const qualitySelector={value:profile,addEventListener(){}};
   const fpsSelector={value:fps,options:['auto','15','30','35','60'].map(value=>({value,disabled:false})),addEventListener(){}};
   const context=vm.createContext({qualitySelector,fpsSelector,qualitySupported:true,fpsSupported:true,
     qualityProfiles:['balanced','native'],qualityProfile:active,ready,rawWanted:false,browserVideoActive:false,browserVideoPeer:null,
-    capabilitiesReceived:true,capabilityAttempts:0,capabilityNextAt:0,qualityAckSupported:false,qualityPending:null,qualityRequest:0,performance:{now:()=>100},
+    capabilitiesReceived:true,capabilityAttempts:0,capabilityNextAt:0,qualityAckSupported:false,qualityPending:null,qualityRequest:0,nativeMaxFps:60,performance:{now:()=>100},
     dc:{readyState:'open',bufferedAmount:0,send(value){if(!send)throw Error('closed');sent.push(JSON.parse(value));}},
-    localStorage:{setItem(k,v){saved[k]=v;}},$:()=>note});
+    localStorage:{setItem(k,v){saved[k]=v;}},$:id=>id==='fpsNote'?fpsNote:note});
   vm.runInContext(section,context);
-  return {context,qualitySelector,fpsSelector,sent,saved,note,run:code=>vm.runInContext(code,context)};
+  return {context,qualitySelector,fpsSelector,sent,saved,note,fpsNote,run:code=>vm.runInContext(code,context)};
 }
 test('native waits for working video and controls',()=>{
   const t=setup();t.run('setQuality()');
@@ -23,13 +23,19 @@ test('native waits for working video and controls',()=>{
   t.context.ready=true;t.run('setQuality()');
   assert.equal(t.sent.at(-1).profile,'native');
 });
-test('native FPS options match the host cap',()=>{
+test('native preserves manual 60fps selection across profile changes',()=>{
   const t=setup({ready:true});t.run('setQuality();applyFps()');
-  assert.equal(t.fpsSelector.value,'auto');
-  assert.equal(t.fpsSelector.options.find(o=>o.value==='60').disabled,true);
-  assert.equal(t.sent.at(-1).value,'auto');
-  t.qualitySelector.value='balanced';t.run('setQuality()');
+  assert.equal(t.fpsSelector.value,'60');
   assert.equal(t.fpsSelector.options.find(o=>o.value==='60').disabled,false);
+  assert.equal(t.sent.at(-1).value,60);
+  t.qualitySelector.value='balanced';t.run('setQuality();applyFps()');
+  assert.equal(t.sent.at(-1).value,60);
+});
+test('older host limit is reported without discarding a saved FPS selection',()=>{
+  const t=setup({ready:true});
+  t.context.nativeMaxFps=30;t.run('syncFpsOptions()');
+  assert.equal(t.fpsSelector.value,'60');
+  assert.match(t.fpsNote.textContent,/最大30fps/);
 });
 test('failed native quality command retains the chosen profile',()=>{
   const t=setup({ready:true,active:'native',fps:'15',send:false});

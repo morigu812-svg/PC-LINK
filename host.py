@@ -30,7 +30,7 @@ from system_audio import SystemAudioTrack, supported as audio_supported
 STUN = 'stun:stun.l.google.com:19302'
 PROFILES = {'smooth': (1280, 720, 30), 'fluid': (1280, 720, 60),
             'balanced': (1920, 1080, 30), 'highfluid': (1920, 1080, 60),
-            'detail': (1920, 1080, 20), 'native': (3840, 2160, 15)}
+            'detail': (1920, 1080, 20), 'native': (3840, 2160, 30)}
 KEYS = {'Enter': 'enter', 'Backspace': 'backspace', 'Tab': 'tab', 'Escape': 'esc',
         'ArrowUp': 'up', 'ArrowDown': 'down', 'ArrowLeft': 'left', 'ArrowRight': 'right',
         'Delete': 'delete', 'Home': 'home', 'End': 'end', 'PageUp': 'page_up', 'PageDown': 'page_down', ' ': 'space'}
@@ -104,9 +104,8 @@ def profile_frame_size(width, height, profile):
 
 
 def capture_fps(profile, override=None):
-    fps = override or PROFILES[profile][2]
-    # Screenroom-style detail mode: preserve source pixels, limit CPU and bandwidth.
-    return min(fps, 30) if profile == 'native' else fps
+    # Preserve the selected frame-rate target for every compressed video profile.
+    return min(60, override or PROFILES[profile][2])
 
 
 class DesktopTrack(VideoStreamTrack):
@@ -114,6 +113,7 @@ class DesktopTrack(VideoStreamTrack):
     def __init__(self, on_error=None):
         super().__init__()
         self.capture = None
+        self.reformatter = None
         self.monitor = None
         self.single_monitor = False
         self.capture_gate = asyncio.Event()
@@ -180,7 +180,10 @@ class DesktopTrack(VideoStreamTrack):
         shot = self.capture.grab(self.monitor)
         frame = av.VideoFrame.from_ndarray(np.asarray(shot), format='bgra')
         w, h = profile_frame_size(frame.width, frame.height, profile)
-        return frame.reformat(width=w, height=h, format='yuv420p')
+        # Reuse the scaler on the capture thread rather than creating a context for every frame.
+        if self.reformatter is None:
+            self.reformatter = av.video.reformatter.VideoReformatter()
+        return self.reformatter.reformat(frame, width=w, height=h, format='yuv420p')
 
     async def recv(self):
         if self.readyState != 'live' or self.monitor is None:
@@ -525,7 +528,7 @@ async def run(url, password, *, notify=console_event):
                                     except Exception:
                                         cursor = None
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': cursor, 'qualityAck': True, 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None)), 'rawVideo': callable(getattr(track, 'capture_raw', None)) and callable(getattr(track, 'set_paused', None))}))
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': cursor, 'qualityAck': True, 'nativeMaxFps': 60, 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None)), 'rawVideo': callable(getattr(track, 'capture_raw', None)) and callable(getattr(track, 'set_paused', None))}))
                                     except Exception:
                                         pass
                                 @ch.on('open')
