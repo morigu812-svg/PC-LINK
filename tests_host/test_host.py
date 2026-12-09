@@ -212,6 +212,40 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len({t for k,t in calls}),1)
         self.assertNotEqual(calls[0][1],threading.get_ident())
 
+    async def test_one_frame_lookahead_and_profile_invalidation(self):
+        import av
+        calls=[]
+        track=host.DesktopTrack()
+        track.monitor={'width':1920,'height':1080}
+        def capture(profile):
+            calls.append(profile)
+            width,height=host.profile_frame_size(1920,1080,profile)
+            return av.VideoFrame(width,height,'yuv420p')
+        try:
+            with patch.object(track,'_capture_frame',side_effect=capture):
+                await track.recv()
+                pending=track.prefetch
+                self.assertIsNotNone(pending)
+                await asyncio.wait_for(asyncio.shield(pending),2)
+                self.assertEqual(calls,['balanced','balanced'])
+                # No unbounded production while encoding is still busy.
+                await asyncio.sleep(.08)
+                self.assertEqual(len(calls),2)
+                track.set_profile('smooth')
+                frame=await track.recv()
+                self.assertEqual((frame.width,frame.height),(1280,720))
+                track.set_paused(True)
+                pending=track.prefetch
+                await asyncio.wait_for(asyncio.shield(pending),2)
+                count=len(calls)
+                await asyncio.sleep(.08)
+                self.assertEqual(len(calls),count)
+                track.set_paused(False)
+                frame=await track.recv()
+                self.assertEqual((frame.width,frame.height),(1280,720))
+        finally:
+            track.stop()
+
 class MotionTests(InputTests):
     def test_stale_motion_and_drag_are_ignored(self):
         self.control.handle('{"type":"move","x":0.5,"y":0.5,"seq":5}',motion=True)

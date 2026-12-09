@@ -423,11 +423,14 @@ function updateStats(g){
       statsPrevious=inbound;
       if(Number.isFinite(fps))parts.push(Math.round(fps)+' fps');
       if(Number.isFinite(rate))parts.push(rate.toFixed(1)+' Mbps');
+      if(Number.isFinite(buffer)&&buffer>=0)parts.push('受信待ち '+Math.round(buffer*1000)+' ms');
+      if(Number.isFinite(loss)&&loss>0.005)parts.push('損失 '+(loss*100).toFixed(1)+'%');
       const localType=pair?.localCandidateId?report.get(pair.localCandidateId)?.candidateType:null;
       const remoteType=pair?.remoteCandidateId?report.get(pair.remoteCandidateId)?.candidateType:null;
       if(localType==='relay'||remoteType==='relay')parts.push('TURN中継');
       else if(['host','srflx','prflx'].includes(localType)&&['host','srflx','prflx'].includes(remoteType))parts.push('P2P直接通信');
-      $('streamStats').textContent=parts.join(' · ')||'映像を計測中…';
+      const summary=parts.join(' · ')||'映像を計測中…';
+      const stats=$('streamStats');if(stats.textContent!==summary)stats.textContent=summary;
 
     }catch{}finally{if(current(g))statsBusy=false;}
   })();

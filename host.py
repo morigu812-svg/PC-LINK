@@ -109,7 +109,7 @@ def capture_fps(profile, override=None):
 
 
 class DesktopTrack(VideoStreamTrack):
-    """Demand-driven capture: one fresh frame at a time, off the network loop."""
+    """Bounded one-frame lookahead overlaps desktop capture and RTP encoding."""
     def __init__(self, on_error=None):
         super().__init__()
         self.capture = None
@@ -126,6 +126,10 @@ class DesktopTrack(VideoStreamTrack):
         self.started = time.monotonic()
         self.next_frame = self.started
         self.last_pts = -1
+        self.capture_revision = 0
+        self.capture_failed_revision = None
+        self.prefetch = None
+        self.capture_ms = None
 
     def _open(self):
         self.capture = mss.mss()
@@ -144,22 +148,29 @@ class DesktopTrack(VideoStreamTrack):
             return False
         if profile != self.profile:
             self.profile = profile
+            self.capture_revision += 1
             self.next_frame = time.monotonic()
         return True
 
     def set_fps(self, value):
         if value == 'auto':
-            self.fps_limit = None
+            limit = None
         elif type(value) is int and 10 <= value <= 60 and value % 5 == 0:
-            self.fps_limit = value
+            limit = value
         else:
             return False
-        self.next_frame = time.monotonic()
+        if self.fps_limit != limit:
+            self.fps_limit = limit
+            self.capture_revision += 1
+            self.next_frame = time.monotonic()
         return True
 
     def set_paused(self, paused):
         # Keep the existing RTP sender and track alive. Stop pulling screen frames
         # while browser capture is active; resume without SDP renegotiation.
+        if self.capture_gate.is_set() == (not paused):
+            return
+        self.capture_revision += 1
         if paused:
             self.capture_gate.clear()
         else:
@@ -185,34 +196,70 @@ class DesktopTrack(VideoStreamTrack):
             self.reformatter = av.video.reformatter.VideoReformatter()
         return self.reformatter.reformat(frame, width=w, height=h, format='yuv420p')
 
-    async def recv(self):
-        if self.readyState != 'live' or self.monitor is None:
-            raise MediaStreamError
-        await self.capture_gate.wait()
-        fps = capture_fps(self.profile, self.fps_limit)
+    def _queue_capture(self):
+        # At most one capture task, even if the encoder is slow.
+        if self.prefetch is None:
+            revision = self.capture_revision
+            self.prefetch = asyncio.create_task(self._prefetch_frame(revision))
+
+    async def _prefetch_frame(self, revision):
         await asyncio.sleep(max(0, self.next_frame - time.monotonic()))
-        await self.capture_gate.wait()
-        if self.readyState != 'live':
-            raise MediaStreamError
-        now = time.monotonic()
-        # Do not enqueue catch-up frames when the encoder/network is busy.
-        self.next_frame = now + 1 / fps
+        if (self.readyState != 'live' or not self.capture_gate.is_set() or
+                revision != self.capture_revision):
+            return None
+        started = time.monotonic()
+        self.next_frame = started + 1 / capture_fps(self.profile, self.fps_limit)
         try:
             frame = await asyncio.get_running_loop().run_in_executor(
                 self.executor, self._capture_frame, self.profile)
-            if self.readyState != 'live':
-                raise MediaStreamError
-            pts = max(self.last_pts + 1, round((time.monotonic() - self.started) * 90000))
-            self.last_pts = pts
-            frame.pts, frame.time_base = pts, Fraction(1, 90000)
-            return frame
+            self.capture_ms = round((time.monotonic() - started) * 1000, 1)
+            return revision, started, time.monotonic(), frame
         except asyncio.CancelledError:
             raise
         except Exception:
-            if self.readyState == 'live' and self.on_error:
+            # Do not leave an unobserved background task exception.
+            self.capture_failed_revision = revision
+            if self.readyState == 'live' and revision == self.capture_revision and self.on_error:
                 self.on_error()
-            self.stop()
-            raise
+            return None
+
+    async def recv(self):
+        if self.monitor is None:
+            raise MediaStreamError
+        while self.readyState == 'live':
+            await self.capture_gate.wait()
+            if self.readyState != 'live':
+                break
+            self._queue_capture()
+            task = self.prefetch
+            result = await asyncio.shield(task)
+            if self.prefetch is task:
+                self.prefetch = None
+            if self.readyState != 'live':
+                break
+            if result is None:
+                if self.capture_gate.is_set():
+                    # A changed revision discards an old job; an actual capture
+                    # failure is signalled to the session via on_error.
+                    if task.cancelled():
+                        break
+                    if self.capture_failed_revision == self.capture_revision:
+                        self.stop()
+                        break
+                continue
+            revision, started, completed, frame = result
+            if revision != self.capture_revision or not self.capture_gate.is_set():
+                continue
+            # If encoding/network delivery stalled, do not send a stale cached frame.
+            if time.monotonic() - completed > max(.10, 2 / capture_fps(self.profile, self.fps_limit)):
+                continue
+            pts = max(self.last_pts + 1, round((started - self.started) * 90000))
+            self.last_pts = pts
+            frame.pts, frame.time_base = pts, Fraction(1, 90000)
+            # The next capture runs while aiortc encodes this frame.
+            self._queue_capture()
+            return frame
+        raise MediaStreamError
 
     def _close_capture(self):
         if self.capture is not None:
@@ -224,6 +271,9 @@ class DesktopTrack(VideoStreamTrack):
     def stop(self):
         super().stop()
         self.capture_gate.set()
+        task, self.prefetch = self.prefetch, None
+        if task is not None and not task.done():
+            task.cancel()
         if not self.capture_closed:
             self.capture_closed = True
             self.executor.submit(self._close_capture)
