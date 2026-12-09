@@ -518,7 +518,7 @@ async def run(url, password, *, notify=console_event):
                             except Exception as exc:
                                 raise RuntimeError(f'画面収録または操作権限を確認してください [CAPTURE-INIT]: {type(exc).__name__}') from exc
                             channels = {}
-                            async def start_optional_video():
+                            async def start_optional_video(hello):
                                 nonlocal browser_video
                                 # No loopback listener, browser capture or extra negotiation
                                 # until the authenticated viewer has working video and controls.
@@ -535,7 +535,7 @@ async def run(url, password, *, notify=console_event):
                                         await candidate.close()
                                         return
                                     browser_video = candidate
-                                    candidate.viewer_message({'type': 'screenroom-hello'})
+                                    candidate.viewer_message(hello)
                                 except asyncio.CancelledError:
                                     await candidate.close()
                                     raise
@@ -601,9 +601,9 @@ async def run(url, password, *, notify=console_event):
                                                     callable(getattr(track, 'set_paused', None)) and
                                                     not stop.is_set() and browser_video is None and
                                                     (browser_video_task is None or browser_video_task.done())):
-                                                    browser_video_task = asyncio.create_task(start_optional_video())
+                                                    browser_video_task = asyncio.create_task(start_optional_video(signal_data))
                                                 return
-                                            if kind in ('screenroom-answer', 'screenroom-ready', 'screenroom-stop'):
+                                            if kind in ('screenroom-answer', 'screenroom-ice', 'screenroom-ready', 'screenroom-stop'):
                                                 if browser_video is not None:
                                                     try:
                                                         browser_video.viewer_message(signal_data)

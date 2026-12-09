@@ -154,7 +154,7 @@ class HostWindow:
                 bg=BG,fg=MUTED,font=(FONT,10),anchor='w')
             self.admin_note.pack(fill='x')
         self.screenroom_url=None
-        self.screenroom_button=ttk.Button(outer,text='Screenroom方式で画面共有',style='Quiet.TButton',
+        self.screenroom_button=ttk.Button(outer,text='Screenroom方式で画面共有',style='Primary.TButton',
             command=lambda: webbrowser.open(self.screenroom_url) if self.screenroom_url else None,state='disabled')
         self.screenroom_button.pack(fill='x',pady=(9,0))
         ttk.Button(outer,text='PC-LINKのWebサイトを開く',style='Quiet.TButton',command=lambda:webbrowser.open(URL)).pack(fill='x',pady=(9,0))

@@ -68,7 +68,7 @@ test('optional browser video requires confirmed regular connection and support',
   t.run('requestOptionalVideo()');assert.equal(t.sent.length,0);
   t.context.browserVideoSupported=true;
   t.run('requestOptionalVideo();requestOptionalVideo()');
-  assert.deepEqual(t.sent,[{type:'screenroom-hello'}]);
+  assert.deepEqual(t.sent,[{type:'screenroom-hello',trickle:true}]);
 });
 test('saved 60fps settings do not affect initial connection',()=>{
   const t=setup({ready:false,profile:'highfluid',fps:'60'});

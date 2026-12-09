@@ -86,7 +86,7 @@ const transportSelector=$('transport');
 const qualitySelector=$('quality');
 const fpsSelector=$('fpsLimit');
 let rawChannel=null,rawSupported=false,rawWanted=false,rawActive=false,rawFrozen=false,rawTimer=null,rawNext=null,rawLastFrame=0;
-let browserVideoPeer=null,browserVideoId=null,browserVideoActive=false,browserVideoAwaiting=false,browserVideoTimer=null,mainVideoStream=null,browserVideoSupported=false,browserVideoRequested=false;
+let browserVideoPeer=null,browserVideoIce=null,browserVideoId=null,browserVideoActive=false,browserVideoAwaiting=false,browserVideoTimer=null,mainVideoStream=null,browserVideoSupported=false,browserVideoRequested=false;
 let capabilitiesReceived=false,capabilityAttempts=0,capabilityNextAt=0,qualityAckSupported=false,qualityPending=null,qualityRequest=0,nativeMaxFps=30;
 let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
@@ -199,11 +199,42 @@ function applySelectedQuality(){
 }
 function requestOptionalVideo(){
   if(!ready||!browserVideoSupported||browserVideoRequested||dc?.readyState!=='open')return;
-  try{dc.send(JSON.stringify({type:'screenroom-hello'}));browserVideoRequested=true;}catch{}
+  try{dc.send(JSON.stringify({type:'screenroom-hello',trickle:true}));browserVideoRequested=true;}catch{}
 }
 function sendBrowserVideo(type,id,sdp){
   if(dc?.readyState!=='open')return false;
   try{dc.send(JSON.stringify({type,id,...(sdp?{sdp}:{})}));return true;}catch{return false;}
+}
+function sendBrowserIce(id,candidate){
+  if(dc?.readyState!=='open')return false;
+  try{dc.send(JSON.stringify({type:'screenroom-ice',id,candidate}));return true;}catch{return false;}
+}
+function makeBrowserIce(peer,id,trickle,valid){
+  const state={peer,id,trickle,valid,sent:false,remote:false,out:[],in:[],sentCount:0,receivedCount:0,chain:Promise.resolve()};
+  if(trickle)peer.onicecandidate=({candidate})=>{
+    if(!candidate||!valid()||state.sentCount>=128)return;
+    state.sentCount++;
+    const data=candidate.toJSON();
+    if(state.sent)sendBrowserIce(id,data);
+    else state.out.push(data);
+  };
+  return state;
+}
+function queueBrowserIce(state,candidate){
+  if(!state||!state.trickle||!state.valid()||!candidate||state.receivedCount>=128)return;
+  state.receivedCount++;
+  if(!state.remote){state.in.push(candidate);return;}
+  state.chain=state.chain.then(()=>state.valid()?state.peer.addIceCandidate(candidate):undefined).catch(()=>{});
+}
+function browserRemoteReady(state){
+  if(!state.valid())return;
+  state.remote=true;
+  for(const candidate of state.in.splice(0)){
+    state.chain=state.chain.then(()=>state.valid()?state.peer.addIceCandidate(candidate):undefined).catch(()=>{});
+  }
+}
+function screenroomNote(message){
+  const note=$('screenroomModeNote');if(note)note.textContent=message;
 }
 function displayPeer(){return browserVideoActive&&browserVideoPeer?browserVideoPeer:pc;}
 function attachDisplay(stream,g){
@@ -217,8 +248,9 @@ function closeBrowserVideo(notify=true,restore=true){
   clearTimeout(browserVideoTimer);browserVideoTimer=null;
   const peer=browserVideoPeer,id=browserVideoId,wasActive=browserVideoActive;
   if(!peer&&!id&&!wasActive)return;
-  browserVideoPeer=browserVideoId=null;browserVideoActive=browserVideoAwaiting=false;
+  browserVideoPeer=browserVideoId=browserVideoIce=null;browserVideoActive=browserVideoAwaiting=false;
   if(notify&&id)sendBrowserVideo('screenroom-stop',id);
+  if(restore)screenroomNote(wasActive?'Screenroom映像を終了し、通常映像に戻りました。':'Screenroom映像の接続を終了しました。通常映像を継続しています。');
   try{peer?.close();}catch{}
   qualitySelector.disabled=false;fpsSelector.disabled=!fpsSupported;
   if(restore&&wasActive&&mainVideoStream){
@@ -240,6 +272,8 @@ async function startBrowserVideo(data,g){
   catch{sendBrowserVideo('screenroom-stop',data.id);return;}
   browserVideoPeer=peer;browserVideoId=data.id;
   const valid=()=>current(g)&&browserVideoPeer===peer;
+  const ice=browserVideoIce=makeBrowserIce(peer,data.id,data.trickle===true,valid);
+  screenroomNote('Screenroom映像に接続中…');
   browserVideoTimer=setTimeout(()=>{if(valid())closeBrowserVideo();},30000);
   peer.onconnectionstatechange=()=>{if(valid()&&['failed','closed'].includes(peer.connectionState))closeBrowserVideo();};
   peer.ontrack=event=>{
@@ -250,6 +284,7 @@ async function startBrowserVideo(data,g){
       browserVideoActive=browserVideoAwaiting=true;
       qualityPending=null;qualitySelector.disabled=false;fpsSelector.disabled=true;
       $('qualityNote').textContent='Screenroom方式を使用中。「画質を適用」で通常映像へ戻せます。';
+      screenroomNote('Screenroom方式：ブラウザからの映像をWebRTCで直接受信中');
       attachDisplay(stream,g);
       clearTimeout(browserVideoTimer);
       browserVideoTimer=setTimeout(()=>{if(valid()&&browserVideoAwaiting)closeBrowserVideo();},12000);
@@ -261,8 +296,14 @@ async function startBrowserVideo(data,g){
   try{
     await peer.setRemoteDescription({type:'offer',sdp:data.sdp});
     if(!valid())return;
-    await peer.setLocalDescription(await peer.createAnswer());await ensureGathered(peer);
-    if(valid()&&!sendBrowserVideo('screenroom-answer',data.id,peer.localDescription.sdp))closeBrowserVideo();
+    browserRemoteReady(ice);
+    const answer=await peer.createAnswer();
+    await peer.setLocalDescription(answer);
+    if(!ice.trickle)await ensureGathered(peer); // compatibility with older PC app
+    if(!valid())return;
+    if(!sendBrowserVideo('screenroom-answer',data.id,ice.trickle?answer.sdp:peer.localDescription.sdp)){closeBrowserVideo();return;}
+    ice.sent=true;
+    for(const candidate of ice.out.splice(0))sendBrowserIce(data.id,candidate);
   }catch{if(valid())closeBrowserVideo();}
 }
 
@@ -570,6 +611,7 @@ function finish(message='切断しました。',retry=false){
   }
   closeRawVideo({restore:false});rawSupported=false;updateRawButton();
   closeBrowserVideo(false,false);mainVideoStream=null;browserVideoSupported=browserVideoRequested=false;
+  screenroomNote('通常映像で接続後、Screenroom映像に切替できます。');
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);retryTimer=null;
   clearInterval(inputTimer);inputTimer=null;inputHealth.reset();inputReceipts.reset();inputAckSupported=false;lastInputWarning=-Infinity;lastPlayAttempt=-Infinity;
   inputNote('操作通信を準備しています…');
@@ -629,11 +671,14 @@ async function startRtc(g){
     try{
       const data=JSON.parse(e.data);
       if(data.type==='screenroom-offer'){startBrowserVideo(data,g).catch(()=>closeBrowserVideo());return;}
-      if(data.type==='screenroom-available'||data.type==='screenroom-unavailable')return;
+      if(data.type==='screenroom-ice'){if(data.id===browserVideoId)queueBrowserIce(browserVideoIce,data.candidate);return;}
+      if(data.type==='screenroom-available'){if(!browserVideoPeer&&!rawWanted)screenroomNote('PCアプリの「Screenroom方式で画面共有」から画面全体を許可してください。');return;}
+      if(data.type==='screenroom-unavailable'){screenroomNote('Screenroom映像を開始できません。通常映像は利用できます。');return;}
       if(data.type==='screenroom-stop'){if(data.id===browserVideoId)closeBrowserVideo(false);return;}
       if(e.data.length>1024)return;
       if(data.type==='capabilities'){
         browserVideoSupported=data.screenroomVideo===true;
+        if(!browserVideoSupported&&!browserVideoPeer)screenroomNote('Screenroom方式には対応PCアプリと単一ディスプレイが必要です。');
         rawSupported=data.rawVideo===true;updateRawButton();
         requestOptionalVideo();
         capabilitiesReceived=true;qualityAckSupported=data.qualityAck===true;
