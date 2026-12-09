@@ -333,7 +333,11 @@ class Control:
                 return 'invalid'
             kind = d.get('type')
             seq = d.get('seq')
-            if motion and (kind != 'move' or self.held or type(seq) is not int or not 0 <= seq < 2**53 or seq <= self.last_pointer_seq):
+            if motion and (kind != 'move' or self.held or type(seq) is not int or not 0 <= seq < 2**53):
+                return 'ignored'
+            # A delayed reliable move can also arrive after a newer lossy move
+            # or click. Never let an old coordinate rewind the pointer.
+            if kind == 'move' and type(seq) is int and 0 <= seq < 2**53 and seq <= self.last_pointer_seq:
                 return 'ignored'
             if kind == 'release':
                 return 'ok' if self.release() else 'os-error'

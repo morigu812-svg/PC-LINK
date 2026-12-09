@@ -57,7 +57,7 @@ let frameWatch=null,frameWatchVideo=null,lastFrameTime=-1,lastFrameCount=null,la
 let inputTimer=null,lastPlayAttempt=-Infinity;
 const inputHealth=new TouchpadGesture.InputHealth();
 const inputReceipts=new TouchpadGesture.InputReceipts();
-let inputAckSupported=false,lastInputWarning=-Infinity;
+let inputAckSupported=false,lastInputWarning=-Infinity,inputLatency=null,inputLatencyAt=-Infinity,videoLatency=null,videoLatencyAt=-Infinity;
 let keyboardForwarder=null,keyboardExtended=false,remotePlatform='',fullscreenControls=null;
 let directHoldTimer=null;
 function inputNote(message,error=false){
@@ -238,6 +238,12 @@ function screenroomNote(message){
   const note=$('screenroomModeNote');if(note)note.textContent=message;
 }
 function displayPeer(){return browserVideoActive&&browserVideoPeer?browserVideoPeer:pc;}
+function preferLowLatency(receiver){
+  // This is a playback preference, not a mandatory delay or a quality change.
+  if(!receiver)return;
+  try{if('jitterBufferTarget' in receiver)receiver.jitterBufferTarget=20;}catch{}
+  try{if(!('jitterBufferTarget' in receiver)&&'playoutDelayHint' in receiver)receiver.playoutDelayHint=.02;}catch{}
+}
 function attachDisplay(stream,g){
   if(videoReady){release();videoReady=false;setInputEnabled(false);}
   video.srcObject=stream;
@@ -285,6 +291,7 @@ async function startBrowserVideo(data,g){
   peer.onconnectionstatechange=()=>{if(valid()&&['failed','closed'].includes(peer.connectionState))closeBrowserVideo();};
   peer.ontrack=event=>{
     if(!valid()||event.track.kind!=='video')return;
+    preferLowLatency(event.receiver);
     const stream=event.streams[0]||new MediaStream([event.track]);
     const show=()=>{
       if(!valid()||browserVideoActive)return;
@@ -473,6 +480,9 @@ function updateStats(g){
       if(Number.isFinite(rate))parts.push(rate.toFixed(1)+' Mbps');
       if(Number.isFinite(buffer)&&buffer>=0)parts.push('受信待ち '+Math.round(buffer*1000)+' ms');
       if(Number.isFinite(loss)&&loss>0.005)parts.push('損失 '+(loss*100).toFixed(1)+'%');
+      const now=performance.now();
+      if(inputLatency!==null&&now-inputLatencyAt<10000)parts.push('操作応答 '+Math.round(inputLatency)+' ms');
+      if(videoLatency!==null&&now-videoLatencyAt<3000)parts.push('映像遅延(推定) '+Math.round(videoLatency)+' ms');
       const localType=pair?.localCandidateId?report.get(pair.localCandidateId)?.candidateType:null;
       const remoteType=pair?.remoteCandidateId?report.get(pair.remoteCandidateId)?.candidateType:null;
       if(localType==='relay'||remoteType==='relay')parts.push('TURN中継');
@@ -537,17 +547,17 @@ function leavePoll(id){
   fetch('/signal/poll/leave',{method:'POST',credentials:'same-origin',cache:'no-store',
     headers:{'Content-Type':'application/json'},body:JSON.stringify({id}),keepalive:true}).catch(()=>{});
 }
-function send(d){
+function send(d,{finalMove=false,localCursor=true}={}){
   if(dc?.readyState!=='open'||(!videoReady&&d.type!=='release'&&d.type!=='up'))return false;
   const critical=['up','release'].includes(d.type);
-  if(!critical&&dc.bufferedAmount>(d.type==='move'?2048:16384)){
+  if(!critical&&dc.bufferedAmount>(d.type==='move'&&!finalMove?512:16384)){
     if(d.type!=='move'){lastInputWarning=performance.now();inputNote('操作通信が混雑しています。入力を再試行してください。',true);}
     return false;
   }
   if(['move','click','down','up'].includes(d.type))d={...d,seq:++pointerSeq};
   const ack=inputAckSupported&&d.type!=='release'?inputReceipts.reserve(d.type,performance.now()):null;
   if(ack!==null)d={...d,ack};
-  try{dc.send(JSON.stringify(d));if(validPoint(d))updateCursor(d);return true;}
+  try{dc.send(JSON.stringify(d));if(localCursor&&validPoint(d))updateCursor(d);return true;}
   catch{
     if(ack!==null)inputReceipts.remove(ack);
     lastInputWarning=performance.now();inputNote('操作信号を送信できませんでした。',true);
@@ -562,10 +572,15 @@ function queueMotion(p,fast){
     moveRaf=0;
     const next=pendingMove;pendingMove=null;
     if(!next||!videoReady)return;
-    if(next.fast&&motionSupported&&motionDc?.readyState==='open'&&motionDc.bufferedAmount<=512){
-      try{motionDc.send(JSON.stringify({type:'move',...next.p,seq:++pointerSeq}));return;}catch{}
+    if(next.fast&&motionSupported&&motionDc?.readyState==='open'){
+      // If this lossy channel is busy, skip intermediate coordinates instead
+      // of filling the reliable channel with old motion before the next click.
+      if(motionDc.bufferedAmount<=512){
+        try{motionDc.send(JSON.stringify({type:'move',...next.p,seq:++pointerSeq}));}catch{}
+      }
+      return;
     }
-    send({type:'move',...next.p});
+    send({type:'move',...next.p},{localCursor:false});
   });
 }
 function release(){
@@ -620,7 +635,7 @@ function finish(message='切断しました。',retry=false){
   closeBrowserVideo(false,false);mainVideoStream=null;browserVideoSupported=browserVideoRequested=false;
   screenroomNote('Webページ方式（優先）。画面共有の許可までは通常映像を使用します。');
   generation++;clearTimeout(timeout);clearTimeout(retryTimer);retryTimer=null;
-  clearInterval(inputTimer);inputTimer=null;inputHealth.reset();inputReceipts.reset();inputAckSupported=false;lastInputWarning=-Infinity;lastPlayAttempt=-Infinity;
+  clearInterval(inputTimer);inputTimer=null;inputHealth.reset();inputReceipts.reset();inputAckSupported=false;lastInputWarning=-Infinity;lastPlayAttempt=-Infinity;inputLatency=null;inputLatencyAt=-Infinity;
   inputNote('操作通信を準備しています…');
   release();offerSent=false;setInputEnabled(false);
   resetAudio();
@@ -712,7 +727,9 @@ async function startRtc(g){
         const info=inputReceipts.reply(data.ack);
         if(!info)return;
         if(data.result==='ok'){
-          if(performance.now()-lastInputWarning>2500)inputNote('操作通信：PCの入力処理が応答');
+          const now=performance.now(),elapsed=now-info.at;
+          if(Number.isFinite(elapsed)&&elapsed>=0){inputLatency=inputLatency===null?elapsed:inputLatency*.7+elapsed*.3;inputLatencyAt=now;}
+          if(now-lastInputWarning>2500&&$('inputStatus').textContent!=='操作通信：PCの入力処理が応答')inputNote('操作通信：PCの入力処理が応答');
         }else{
           lastInputWarning=performance.now();
           const messages={'busy':'PC側の入力処理が混雑しています。','held':'ドラッグ状態が残っています。「操作を復旧」を押してください。','os-error':'PC側で入力処理に失敗しました。Windowsの許可状態を確認してください。','closed':'PC側の操作セッションが終了しています。','invalid':'PC側が入力を受け付けませんでした。','ignored':'操作信号が処理されませんでした。'};
@@ -754,7 +771,7 @@ async function startRtc(g){
     if(e.track.kind!=='video')return;
     e.track.addEventListener('ended',()=>{if(!current(g))return;mainVideoStream=null;if(!browserVideoActive&&!rawActive&&!rawFrozen)finish('PCの映像が停止しました。',true);},{once:true});
     // A supported receiver may reduce buffering; never depend on this experimental setting.
-    try{if('jitterBufferTarget' in e.receiver)e.receiver.jitterBufferTarget=50;}catch{}
+    preferLowLatency(e.receiver);
     // The default connection keeps the original PC-LINK playback path.
     mainVideoStream=new MediaStream([e.track]);
     if(browserVideoActive||rawActive||rawFrozen)return;
@@ -927,7 +944,7 @@ function stopFrameWatch(){
   if(frameWatch!==null&&frameWatchVideo){
     try{frameWatchVideo.cancelVideoFrameCallback?.(frameWatch);}catch{}
   }
-  frameWatch=null;frameWatchVideo=null;
+  frameWatch=null;frameWatchVideo=null;videoLatency=null;videoLatencyAt=-Infinity;
 }
 function freshFrame(g,now=performance.now()){
   if(rawActive||rawFrozen||!current(g)||!pc||!video.srcObject||document.hidden||video.paused||video.ended||video.readyState<2||!video.videoWidth)return;
@@ -967,10 +984,15 @@ function startFrameWatch(g){
   if(typeof video.requestVideoFrameCallback!=='function')return;
   frameWatchVideo=video;
   const stream=video.srcObject;
-  const onFrame=()=>{
+  const onFrame=(now,metadata)=>{
     // An old callback must not clear the current session's callback handle.
     if(!current(g)||video.srcObject!==stream||frameWatchVideo!==video)return;
     frameWatch=null;lastPresentedAt=performance.now();
+    const capture=metadata?.captureTime,display=metadata?.expectedDisplayTime;
+    if(Number.isFinite(capture)&&Number.isFinite(display)&&display>=capture&&display-capture<30000){
+      const elapsed=display-capture;
+      videoLatency=videoLatency===null?elapsed:videoLatency*.9+elapsed*.1;videoLatencyAt=lastPresentedAt;
+    }
     freshFrame(g,lastPresentedAt);
     if(!current(g)||video.srcObject!==stream||frameWatchVideo!==video)return;
     try{frameWatch=video.requestVideoFrameCallback(onFrame);}catch{frameWatchVideo=null;}
@@ -1052,8 +1074,8 @@ function padMove(dx,dy,drag){
   const r=videoGeometry();if(!r||!videoReady)return;
   const gain=Number($('sensitivity').value)||1.5;
   const p={x:clamp01(cursor.x+dx*gain/r.w),y:clamp01(cursor.y+dy*gain/r.h)};
-  // Finger gestures use ordered, reliable motion; rAF coalescing still bounds the queue.
-  queueMotion(p,false);
+  // Ordinary finger motion is latest-only; drag retains reliable button ordering.
+  queueMotion(p,!drag);
 }
 function padClick(button){
   clearMotion();send({type:'click',button,...cursor});
@@ -1073,7 +1095,7 @@ function absolutePoint(x,y,clamp=false){return TouchpadGesture.videoPoint(videoG
 const directTouch=new TouchpadGesture.DirectTouchGesture({
   point:(x,y)=>absolutePoint(x,y),
   down:(x,y)=>{const p=absolutePoint(x,y);clearMotion();return !!p&&send({type:'down',...p});},
-  move:(x,y)=>{const p=absolutePoint(x,y,true);if(p)queueMotion(p,false);},
+  move:(x,y)=>{const p=absolutePoint(x,y,true);if(p)queueMotion(p,!directTouch.dragging);},
   up:(x,y)=>{const p=absolutePoint(x,y,true);clearMotion();if(p)send({type:'up',...p});send({type:'release'});},
   release:()=>{clearMotion();send({type:'release'});},
   anchor:(x,y)=>{const p=absolutePoint(x,y,true);clearMotion();if(p)send({type:'move',...p});},
@@ -1257,7 +1279,10 @@ function pointerMove(e){
 function pointerUp(e){
   if(directTouch.points.has(e.pointerId)){
     clearTimeout(directHoldTimer);directHoldTimer=null;e.preventDefault();
-    directTouch.up(e.pointerId,e.clientX,e.clientY,performance.now());return;
+    const finalMove=directTouch.mode==='move'&&!directTouch.multi&&!directTouch.dragging;
+    directTouch.up(e.pointerId,e.clientX,e.clientY,performance.now());
+    if(finalMove){const p=absolutePoint(e.clientX,e.clientY,true);clearMotion();if(p)send({type:'move',...p},{finalMove:true});}
+    return;
   }
   if(padRightPointer?.id===e.pointerId){
     const previous=padRightPointer;padRightPointer=null;e.preventDefault();
@@ -1266,17 +1291,18 @@ function pointerUp(e){
   }
   if(pad.points.has(e.pointerId)){
     clearTimeout(padTimer);padTimer=null;
+    const finalMove=!pad.multi&&!pad.dragging&&pad.moved;
     e.preventDefault();pad.up(e.pointerId,e.clientX,e.clientY,performance.now());
     if(!pad.points.size){
       padSurface=null;padArea.classList.remove('active');
-      if(pendingMove){const last=pendingMove.p;clearMotion();send({type:'move',...last});}
+      if(finalMove||pendingMove){const last=pendingMove?.p||cursor;clearMotion();send({type:'move',...last},{finalMove:true});}
     }
     return;
   }
   if(!pointer||pointer.id!==e.pointerId)return;const p=pos(e,pointer.drag);
   clearMotion();
   if(pointer.drag){if(p)send({type:'up',...p});send({type:'release'});}
-  else if(p&&!pointer.right&&mode==='move')send({type:'move',...p});
+  else if(p&&!pointer.right&&mode==='move')send({type:'move',...p},{finalMove:true});
   else if(p&&!pointer.moved&&(pointer.right||mode==='tap'||mode==='right'||mode==='trackpad'))send({type:'click',button:pointer.right||mode==='right'?'right':'left',...p});
   pointer=null;
 }

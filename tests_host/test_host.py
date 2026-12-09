@@ -258,6 +258,16 @@ class MotionTests(InputTests):
         self.assertEqual(self.mouse.return_value.position,initial)
         self.control.handle('{"type":"up","x":0.3,"y":0.3,"seq":8}')
         self.assertFalse(self.control.held)
+    def test_late_reliable_move_cannot_rewind_newer_pointer(self):
+        self.assertEqual(self.control.handle('{"type":"move","x":0.6,"y":0.6,"seq":10}',motion=True),'ok')
+        initial=self.mouse.return_value.position
+        self.assertEqual(self.control.handle('{"type":"move","x":0.1,"y":0.1,"seq":9}'),'ignored')
+        self.assertEqual(self.mouse.return_value.position,initial)
+        self.assertEqual(self.control.handle('{"type":"click","x":0.8,"y":0.8,"button":"left","seq":11}'),'ok')
+        clicked=self.mouse.return_value.position
+        self.assertEqual(self.control.handle('{"type":"move","x":0.6,"y":0.6,"seq":10}',motion=True),'ignored')
+        self.assertEqual(self.mouse.return_value.position,clicked)
+        self.assertEqual(self.control.handle('{"type":"move","x":0.9,"y":0.9,"seq":12}'),'ok')
     def test_motion_cannot_click_or_type(self):
         self.control.handle('{"type":"click","button":"left","x":0.5,"y":0.5,"seq":1}',motion=True)
         self.control.handle('{"type":"text","text":"test","seq":2}',motion=True)
