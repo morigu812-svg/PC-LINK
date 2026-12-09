@@ -146,7 +146,7 @@ function attachDisplay(stream,g){
   video.srcObject=stream;
   statsPrevious=null;
   startFrameWatch(g);
-  video.play().catch(()=>{if(current(g)){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
+  video.play().catch(()=>{if(current(g)&&video.srcObject===stream){$('sessionStatus').textContent='映像の再生ボタンを押してください。';$('playVideo').hidden=false;}});
 }
 function closeBrowserVideo(notify=true,restore=true){
   clearTimeout(browserVideoTimer);browserVideoTimer=null;
@@ -509,7 +509,7 @@ async function startRtc(g){
     e.track.addEventListener('ended',()=>{if(current(g))finish('PCの映像が停止しました。',true);},{once:true});
     // A supported receiver may reduce buffering; never depend on this experimental setting.
     try{if('jitterBufferTarget' in e.receiver)e.receiver.jitterBufferTarget=50;}catch{}
-    mainVideoStream=e.streams[0]||new MediaStream([e.track]);
+    mainVideoStream=new MediaStream([e.track]);
     if(!browserVideoActive)attachDisplay(mainVideoStream,g);
   };
   conn.onconnectionstatechange=()=>{
@@ -702,6 +702,7 @@ function startFrameWatch(g){
     if(!current(g)||video.srcObject!==stream||frameWatchVideo!==video)return;
     frameWatch=null;lastPresentedAt=performance.now();
     freshFrame(g,lastPresentedAt);
+    if(!current(g)||video.srcObject!==stream||frameWatchVideo!==video)return;
     try{frameWatch=video.requestVideoFrameCallback(onFrame);}catch{frameWatchVideo=null;}
   };
   try{frameWatch=video.requestVideoFrameCallback(onFrame);}catch{frameWatchVideo=null;}
