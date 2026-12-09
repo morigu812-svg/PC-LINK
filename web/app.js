@@ -87,6 +87,7 @@ const qualitySelector=$('quality');
 const fpsSelector=$('fpsLimit');
 let rawChannel=null,rawSupported=false,rawWanted=false,rawActive=false,rawFrozen=false,rawTimer=null,rawNext=null,rawLastFrame=0;
 let browserVideoPeer=null,browserVideoId=null,browserVideoActive=false,browserVideoAwaiting=false,browserVideoTimer=null,mainVideoStream=null,browserVideoSupported=false,browserVideoRequested=false;
+let capabilitiesReceived=false,capabilityAttempts=0,capabilityNextAt=0,qualityAckSupported=false,qualityPending=null,qualityRequest=0;
 let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
   const pref=localStorage.getItem('pc-link-quality');
@@ -101,22 +102,76 @@ function syncFpsOptions(){
 }
 function applyFps(){
   syncFpsOptions();
-  if(!fpsSupported||dc?.readyState!=='open')return;
+  if(alternateVideoSelected()||!fpsSupported||dc?.readyState!=='open')return;
   const value=!ready||fpsSelector.value==='auto'?'auto':Number(fpsSelector.value);
   try{dc.send(JSON.stringify({type:'fps',value}));}catch{}
 }
 fpsSelector.addEventListener('change',()=>{try{localStorage.setItem('pc-link-fps',fpsSelector.value);}catch{}applyFps();});
-function applyQuality(profile){
-  if(!qualitySupported||dc?.readyState!=='open')return false;
-  if(!qualityProfiles.includes(profile)||dc.bufferedAmount>4096)return false;
-  try{dc.send(JSON.stringify({type:'quality',profile}));qualityProfile=profile;return true;}catch{return false;}
+function requestCapabilities(now=performance.now()){
+  if(capabilitiesReceived||capabilityAttempts>=5||now<capabilityNextAt||dc?.readyState!=='open'||dc.bufferedAmount>4096)return;
+  capabilityNextAt=now+1200;
+  try{dc.send(JSON.stringify({type:'capabilities-request'}));capabilityAttempts++;}catch{}
+}
+function alternateVideoSelected(){
+  return rawWanted||browserVideoActive||Boolean(browserVideoPeer);
+}
+function appliedQualityNote(profile){
+  return profile==='native'?'原画質優先（最大4K）の設定を適用しました。':'選択した画質設定を維持します。';
+}
+function applyQuality(profile,request=null){
+  if(!qualitySupported||dc?.readyState!=='open'||!qualityProfiles.includes(profile)||dc.bufferedAmount>4096)return false;
+  try{
+    const command={type:'quality',profile};
+    if(request!==null)command.request=request;
+    dc.send(JSON.stringify(command));
+    if(request===null)qualityProfile=profile;
+    return true;
+  }catch{return false;}
+}
+function flushQuality(now=performance.now()){
+  const pending=qualityPending;
+  if(!pending||!ready||alternateVideoSelected()||now<pending.nextAt)return;
+  if(pending.attempts>=5){
+    qualityPending=null;
+    $('qualityNote').textContent='画質の適用を確認できませんでした。設定は保持しています。「画質を適用」で再試行してください。';
+    return;
+  }
+  pending.attempts++;
+  pending.nextAt=now+1500;
+  if(!applyQuality(pending.profile,qualityAckSupported?pending.request:null)){
+    $('qualityNote').textContent='画質変更を再試行中です。設定は保持しています。';
+    return;
+  }
+  if(qualityAckSupported){
+    $('qualityNote').textContent='PCアプリの画質変更を確認中…';
+  }else{
+    qualityPending=null;
+    $('qualityNote').textContent=appliedQualityNote(pending.profile);
+  }
+}
+function handleQualityAck(data){
+  const pending=qualityPending;
+  if(!pending||data.request!==pending.request||data.profile!==pending.profile)return;
+  qualityPending=null;
+  if(data.accepted===true){
+    qualityProfile=pending.profile;
+    $('qualityNote').textContent=appliedQualityNote(pending.profile);
+  }else{
+    $('qualityNote').textContent='PCアプリが画質設定を適用できませんでした。設定は保持しています。';
+  }
 }
 function setQuality(){
   syncFpsOptions();
-  // Legacy saved "auto" means the fixed standard profile, never adaptive resolution.
   const requested=qualitySelector.value==='auto'?'balanced':qualitySelector.value;
-  if(!qualitySupported)return;
-  // Keep a known-good initial connection; do not change the user's saved selection.
+  qualityPending=null;
+  if(alternateVideoSelected()){
+    $('qualityNote').textContent='別の映像方式を使用中です。「画質を適用」で通常映像へ戻して選択画質を使えます。';
+    return;
+  }
+  if(!qualitySupported){
+    if(ready)$('qualityNote').textContent=capabilitiesReceived?'このPCアプリは画質変更に対応していません。PCアプリを更新してください。':'PCアプリの画質対応情報を確認中です。';
+    return;
+  }
   if(!ready){
     applyQuality('balanced');
     $('qualityNote').textContent='接続後に選択した画質を適用します。';
@@ -126,16 +181,19 @@ function setQuality(){
     $('qualityNote').textContent='選択した画質にPCアプリが対応していません。設定は保持しています。PCアプリを更新してください。';
     return;
   }
-  const applied=applyQuality(requested);
-  $('qualityNote').textContent=applied
-    ?(requested==='native'?'原画質優先（最大4K）。画質設定は固定されます。':'選択した画質設定を維持します。')
-    :'画質の変更を送信できませんでした。設定は保持しています。再選択してください。';
+  qualityPending={profile:requested,request:++qualityRequest,attempts:0,nextAt:0};
+  flushQuality();
 }
 qualitySelector.addEventListener('change',()=>{
   try{localStorage.setItem('pc-link-quality',qualitySelector.value);}catch{}
-  setQuality();
-  applyFps();
+  setQuality();applyFps();
 });
+function applySelectedQuality(){
+  if(!ready)return;
+  if(rawWanted)closeRawVideo();
+  if(browserVideoPeer||browserVideoActive)closeBrowserVideo();
+  setQuality();applyFps();
+}
 function requestOptionalVideo(){
   if(!ready||!browserVideoSupported||browserVideoRequested||dc?.readyState!=='open')return;
   try{dc.send(JSON.stringify({type:'screenroom-hello'}));browserVideoRequested=true;}catch{}
@@ -164,7 +222,6 @@ function closeBrowserVideo(notify=true,restore=true){
     const g=generation;
     attachDisplay(mainVideoStream,g);
     setQuality();applyFps();
-    $('qualityNote').textContent='従来の映像方式に戻しました。';
     browserVideoTimer=setTimeout(()=>{if(current(g)&&!videoReady)finish('映像の再開に失敗しました。再接続します。',true);},12000);
   }
 }
@@ -188,8 +245,8 @@ async function startBrowserVideo(data,g){
     const show=()=>{
       if(!valid()||browserVideoActive)return;
       browserVideoActive=browserVideoAwaiting=true;
-      qualitySelector.disabled=true;fpsSelector.disabled=true;
-      $('qualityNote').textContent='Screenroom方式：ブラウザが画質とFPSを自動調整します。';
+      qualityPending=null;qualitySelector.disabled=false;fpsSelector.disabled=true;
+      $('qualityNote').textContent='Screenroom方式を使用中。「画質を適用」で通常映像へ戻せます。';
       attachDisplay(stream,g);
       clearTimeout(browserVideoTimer);
       browserVideoTimer=setTimeout(()=>{if(valid()&&browserVideoAwaiting)closeBrowserVideo();},12000);
@@ -260,13 +317,15 @@ function closeRawVideo({restore=true,failed=false,message=''}={}){
     rawTimer=setTimeout(()=>{if(current(g)&&!videoReady&&!rawWanted)finish('通常映像の再開に失敗しました。再接続します。',true);},12000);
   }
   if(note)note.textContent='通常映像（WebRTC圧縮）';
+  if(restore){setQuality();applyFps();}
   updateRawButton();
 }
 function startRawVideo(){
   if(!ready||!rawSupported||!pc||rawWanted||!rawCanvas())return;
   clearTimeout(rawTimer);rawTimer=null;
   if(browserVideoPeer)closeBrowserVideo();
-  rawWanted=true;rawFrozen=false;updateRawButton();
+  rawWanted=true;rawFrozen=false;qualityPending=null;updateRawButton();
+  $('qualityNote').textContent='非圧縮映像を使用中。「画質を適用」で通常映像へ戻せます。';
   const note=$('rawVideoNote'),g=generation,assembler=new RawFrameAssembler();
   if(note)note.textContent='非圧縮映像を接続中（表示開始までは通常映像）';
   let ch;
@@ -317,6 +376,7 @@ function startRawVideo(){
   };
 }
 rawButton()?.addEventListener('click',()=>{if(rawWanted)closeRawVideo();else startRawVideo();});
+$('applyQualityButton')?.addEventListener('click',applySelectedQuality);
 
 function clearMotion(){
   if(moveRaf)cancelAnimationFrame(moveRaf);
@@ -481,7 +541,7 @@ function markReady(g){
     inputNote(inputAckSupported?'操作通信：応答確認に対応':'操作通信：接続済み');
     if(mode==='trackpad'||padVisible)requestCursor();
     ready=true;retryDelay=2;clearTimeout(timeout);
-    setQuality();applyFps();
+    requestCapabilities();setQuality();applyFps();
     requestOptionalVideo();
     updateRawButton();
     connectionStep='接続完了';
@@ -512,6 +572,7 @@ function finish(message='切断しました。',retry=false){
   stopFrameWatch();
   videoReady=false;channelReady=false;ready=false;keyboardExtended=false;remotePlatform='';
   clearInterval(statsTimer);statsTimer=null;statsPrevious=null;statsBusy=false;
+  capabilitiesReceived=qualityAckSupported=false;capabilityAttempts=capabilityNextAt=0;qualityPending=null;qualityRequest=0;
   qualitySupported=motionSupported=cursorSupported=fpsSupported=false;fpsSelector.disabled=true;qualityProfiles=[];qualityProfile='balanced';pointerSeq=0;
   cursor={x:.5,y:.5};cursorEpoch=0;cursorQuery=null;drawCursor();
   $('streamStats').textContent='';$('qualityNote').textContent='映像の解像度と速度を選択できます。';
@@ -556,7 +617,7 @@ async function startRtc(g){
     motionDc=conn.createDataChannel('motion',{ordered:false,maxRetransmits:0});
     motionDc.onclose=motionDc.onerror=()=>{if(current(g))motionSupported=false;};
   }catch{}
-  dc.onopen=()=>{if(current(g)){channelReady=true;if(!videoReady)connectionProgress('映像の最初のフレームを待機中');markReady(g);renderAudio();}};
+  dc.onopen=()=>{if(current(g)){channelReady=true;requestCapabilities();if(!videoReady)connectionProgress('映像の最初のフレームを待機中');markReady(g);renderAudio();}};
   dc.onmessage=e=>{
     if(!current(g)||typeof e.data!=='string'||e.data.length>64000)return;
     try{
@@ -569,13 +630,12 @@ async function startRtc(g){
         browserVideoSupported=data.screenroomVideo===true;
         rawSupported=data.rawVideo===true;updateRawButton();
         requestOptionalVideo();
+        capabilitiesReceived=true;qualityAckSupported=data.qualityAck===true;
         qualityProfiles=Array.isArray(data.quality)?data.quality:[];
         qualitySupported=qualityProfiles.includes('balanced');
         fpsSupported=data.fpsControl===true;fpsSelector.disabled=!fpsSupported;
-        for(const profile of ['fluid','highfluid','native']){
-          const option=qualitySelector.querySelector('[value="'+profile+'"]');
-          if(option)option.disabled=!qualityProfiles.includes(profile);
-        }
+        // Profiles stay selectable; unsupported hosts are reported without resetting preferences.
+        qualitySelector.disabled=false;
         // Keep the selected profile even when an older host cannot apply it.
         motionSupported=data.motion===true;
         audioCap=data.audio===true;renderAudio();
@@ -587,6 +647,8 @@ async function startRtc(g){
         $('qualityNote').textContent=qualitySupported?'選択した画質は接続中に変更できます。':'PCアプリを更新すると画質を変更できます。';
         setQuality();
         applyFps();
+      }else if(data.type==='quality-ack'){
+        handleQualityAck(data);
       }else if(data.type==='input-ack'){
         const info=inputReceipts.reply(data.ack);
         if(!info)return;
@@ -847,6 +909,7 @@ function watchInput(g){
   observePlayback(g);
   if(dc?.readyState==='open'&&!channelReady){channelReady=true;markReady(g);renderAudio();}
   const now=performance.now();
+  requestCapabilities(now);flushQuality(now);
   if(!ready){
     // Safari may require a second playback attempt after the video track becomes live.
     if(video.srcObject&&video.paused&&now-lastPlayAttempt>=2000){

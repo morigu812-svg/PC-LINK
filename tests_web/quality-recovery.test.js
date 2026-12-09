@@ -10,7 +10,8 @@ function setup({ready=false,profile='native',active='balanced',fps='60',send=tru
   const qualitySelector={value:profile,addEventListener(){}};
   const fpsSelector={value:fps,options:['auto','15','30','35','60'].map(value=>({value,disabled:false})),addEventListener(){}};
   const context=vm.createContext({qualitySelector,fpsSelector,qualitySupported:true,fpsSupported:true,
-    qualityProfiles:['balanced','native'],qualityProfile:active,ready,poorSamples:0,goodSamples:0,
+    qualityProfiles:['balanced','native'],qualityProfile:active,ready,rawWanted:false,browserVideoActive:false,browserVideoPeer:null,
+    capabilitiesReceived:true,capabilityAttempts:0,capabilityNextAt:0,qualityAckSupported:false,qualityPending:null,qualityRequest:0,performance:{now:()=>100},
     dc:{readyState:'open',bufferedAmount:0,send(value){if(!send)throw Error('closed');sent.push(JSON.parse(value));}},
     localStorage:{setItem(k,v){saved[k]=v;}},$:()=>note});
   vm.runInContext(section,context);
@@ -70,4 +71,35 @@ test('saved 60fps settings do not affect initial connection',()=>{
   assert.deepEqual(t.sent,[{type:'quality',profile:'balanced'},{type:'fps',value:'auto'}]);
   t.context.ready=true;t.run('setQuality();applyFps()');
   assert.deepEqual(t.sent.slice(-2),[{type:'quality',profile:'highfluid'},{type:'fps',value:60}]);
+});
+test('congested control channel retries native instead of changing selection',()=>{
+  const t=setup({ready:true});
+  t.context.dc.bufferedAmount=5000;
+  t.run('setQuality()');
+  assert.equal(t.sent.length,0);
+  assert.equal(t.qualitySelector.value,'native');
+  t.context.dc.bufferedAmount=0;
+  t.run('flushQuality(1700)');
+  assert.deepEqual(t.sent,[{type:'quality',profile:'native'}]);
+});
+test('only matching acknowledgement confirms newest quality request',()=>{
+  const t=setup({ready:true});
+  t.context.qualityAckSupported=true;t.run('setQuality()');
+  const id=t.sent[0].request;
+  t.run('handleQualityAck({request:0,profile:"native",accepted:true})');
+  assert.equal(t.context.qualityProfile,'balanced');
+  t.run('handleQualityAck({request:'+id+',profile:"native",accepted:true})');
+  assert.equal(t.context.qualityProfile,'native');
+  assert.equal(t.context.qualityPending,null);
+});
+test('missing capability announcement can be requested again',()=>{
+  const t=setup({ready:true});
+  t.context.capabilitiesReceived=false;
+  t.run('requestCapabilities(100);requestCapabilities(200);requestCapabilities(1400)');
+  assert.deepEqual(t.sent,[{type:'capabilities-request'},{type:'capabilities-request'}]);
+});
+test('Screenroom is not silently replaced by changing selected profile',()=>{
+  const t=setup({ready:true});t.context.browserVideoActive=true;
+  t.run('setQuality()');assert.equal(t.sent.length,0);
+  assert.equal(t.qualitySelector.value,'native');assert.match(t.note.textContent,/画質を適用/);
 });

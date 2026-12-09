@@ -521,7 +521,11 @@ async def run(url, password, *, notify=console_event):
                                     return
                                 def capabilities():
                                     try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': control.cursor_snapshot(), 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None)), 'rawVideo': callable(getattr(track, 'capture_raw', None)) and callable(getattr(track, 'set_paused', None))}))
+                                        cursor = control.cursor_snapshot()
+                                    except Exception:
+                                        cursor = None
+                                    try:
+                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': cursor, 'qualityAck': True, 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None)), 'rawVideo': callable(getattr(track, 'capture_raw', None)) and callable(getattr(track, 'set_paused', None))}))
                                     except Exception:
                                         pass
                                 @ch.on('open')
@@ -558,6 +562,9 @@ async def run(url, password, *, notify=console_event):
                                             data = json.loads(value)
                                         except (ValueError, TypeError):
                                             data = None
+                                        if isinstance(data, dict) and data.get('type') == 'capabilities-request':
+                                            capabilities()
+                                            return
                                         if isinstance(data, dict) and data.get('type') == 'audio':
                                             enabled = data.get('enabled')
                                             if audio_track is not None and type(enabled) is bool:
@@ -573,8 +580,18 @@ async def run(url, password, *, notify=console_event):
                                             return
                                         if isinstance(data, dict) and data.get('type') == 'quality':
                                             profile = data.get('profile')
+                                            accepted = False
                                             if isinstance(profile, str):
-                                                track.set_profile(profile)
+                                                try:
+                                                    accepted = track.set_profile(profile) is True
+                                                except Exception:
+                                                    pass
+                                            request_id = data.get('request')
+                                            if type(request_id) is int and 0 <= request_id < 2**53:
+                                                try:
+                                                    ch.send(json.dumps({'type':'quality-ack','request':request_id,'profile':profile,'accepted':accepted}))
+                                                except Exception:
+                                                    pass
                                             return
                                         if isinstance(data, dict) and data.get('type') == 'fps':
                                             track.set_fps(data.get('value'))

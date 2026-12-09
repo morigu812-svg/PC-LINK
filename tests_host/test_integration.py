@@ -64,6 +64,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
         audio_enabled=asyncio.Event()
         audio_disabled=asyncio.Event()
         screenroom_unavailable=asyncio.Event()
+        quality_confirmed=asyncio.Event()
         @motion.on('open')
         def on_motion_open():
             motion_open.set()
@@ -72,6 +73,7 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
             import json
             data=json.loads(value)
             if data.get('type')=='screenroom-unavailable':screenroom_unavailable.set()
+            if data.get('type')=='quality-ack' and data.get('request')==12 and data.get('profile')=='native' and data.get('accepted') is True:quality_confirmed.set()
             if data.get('type')=='capabilities' and data.get('motion') and data.get('cursorSync') and data.get('keyboardExtended') is True and data.get('cursor')=={'x':0.4,'y':0.6}:
                 capabilities.set()
             if data.get('type')=='input-ack' and data.get('ack')==99 and data.get('result')=='ok':
@@ -107,6 +109,11 @@ class HostIntegration(unittest.IsolatedAsyncioTestCase):
                     await viewer.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type='answer'))
                     await asyncio.wait_for(asyncio.gather(opened.wait(),frame.wait(),audio_frame.wait(),motion_open.wait(),capabilities.wait()),20)
                     audio.assert_called_once()
+                    capabilities.clear()
+                    channel.send('{"type":"capabilities-request"}')
+                    await asyncio.wait_for(capabilities.wait(),5)
+                    channel.send('{"type":"quality","profile":"native","request":12}')
+                    await asyncio.wait_for(quality_confirmed.wait(),5)
                     optional_start.assert_not_called()
                     channel.send('{"type":"screenroom-hello"}')
                     await asyncio.wait_for(screenroom_unavailable.wait(),5)
