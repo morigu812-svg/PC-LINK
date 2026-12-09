@@ -88,7 +88,7 @@ const fpsSelector=$('fpsLimit');
 let motionSupported=false,qualitySupported=false,fpsSupported=false,qualityProfiles=[],qualityProfile='balanced',statsTimer=null,statsPrevious=null,statsBusy=false,poorSamples=0,goodSamples=0,pointerSeq=0,moveRaf=0,pendingMove=null;
 try{
   const pref=localStorage.getItem('pc-link-quality');
-  if(['auto','smooth','fluid','balanced','highfluid','detail'].includes(pref))qualitySelector.value=pref;
+  if(['auto','smooth','fluid','balanced','highfluid','detail','native'].includes(pref))qualitySelector.value=pref;
 }catch{}
 try{const value=localStorage.getItem('pc-link-fps');if(value==='auto'||/^(?:[1-5][05]|60)$/.test(value||''))fpsSelector.value=value;}catch{}
 function applyFps(){
@@ -105,6 +105,9 @@ function applyQuality(profile){
 function setQuality(){
   poorSamples=goodSamples=0;
   applyQuality(qualitySelector.value==='auto'?'balanced':qualitySelector.value);
+  if(qualitySupported)$('qualityNote').textContent=qualitySelector.value==='native'
+    ?'原解像度優先（最大4K）。標準15fps、手動設定でも最大30fps。'
+    :'選択した画質は接続中に変更できます。';
 }
 qualitySelector.addEventListener('change',()=>{
   try{localStorage.setItem('pc-link-quality',qualitySelector.value);}catch{}
@@ -151,6 +154,10 @@ function updateStats(g){
       statsPrevious=inbound;
       if(Number.isFinite(fps))parts.push(Math.round(fps)+' fps');
       if(Number.isFinite(rate))parts.push(rate.toFixed(1)+' Mbps');
+      const localType=pair?.localCandidateId?report.get(pair.localCandidateId)?.candidateType:null;
+      const remoteType=pair?.remoteCandidateId?report.get(pair.remoteCandidateId)?.candidateType:null;
+      if(localType==='relay'||remoteType==='relay')parts.push('TURN中継');
+      else if(['host','srflx','prflx'].includes(localType)&&['host','srflx','prflx'].includes(remoteType))parts.push('P2P直接通信');
       $('streamStats').textContent=parts.join(' · ')||'映像を計測中…';
       if(qualitySelector.value==='auto'&&qualitySupported&&ready&&videoReady){
         const known=Number.isFinite(loss)||Number.isFinite(buffer);
@@ -346,7 +353,8 @@ async function startRtc(g){
         fpsSupported=data.fpsControl===true;fpsSelector.disabled=!fpsSupported;
         qualitySelector.querySelector('[value="fluid"]').disabled=!qualityProfiles.includes('fluid');
         qualitySelector.querySelector('[value="highfluid"]').disabled=!qualityProfiles.includes('highfluid');
-        if(['fluid','highfluid'].includes(qualitySelector.value)&&!qualityProfiles.includes(qualitySelector.value))qualitySelector.value='balanced';
+        qualitySelector.querySelector('[value="native"]').disabled=!qualityProfiles.includes('native');
+        if(['fluid','highfluid','native'].includes(qualitySelector.value)&&!qualityProfiles.includes(qualitySelector.value))qualitySelector.value='balanced';
         motionSupported=data.motion===true;
         audioCap=data.audio===true;renderAudio();
         cursorSupported=data.cursorSync===true;

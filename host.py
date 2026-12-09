@@ -28,7 +28,7 @@ from system_audio import SystemAudioTrack, supported as audio_supported
 STUN = 'stun:stun.l.google.com:19302'
 PROFILES = {'smooth': (1280, 720, 30), 'fluid': (1280, 720, 60),
             'balanced': (1920, 1080, 30), 'highfluid': (1920, 1080, 60),
-            'detail': (1920, 1080, 20)}
+            'detail': (1920, 1080, 20), 'native': (3840, 2160, 15)}
 KEYS = {'Enter': 'enter', 'Backspace': 'backspace', 'Tab': 'tab', 'Escape': 'esc',
         'ArrowUp': 'up', 'ArrowDown': 'down', 'ArrowLeft': 'left', 'ArrowRight': 'right',
         'Delete': 'delete', 'Home': 'home', 'End': 'end', 'PageUp': 'page_up', 'PageDown': 'page_down', ' ': 'space'}
@@ -94,6 +94,19 @@ def frame_size(width, height, max_width, max_height):
     ratio = min(1, max_width / width, max_height / height)
     return max(2, int(width * ratio) // 2 * 2), max(2, int(height * ratio) // 2 * 2)
 
+def profile_frame_size(width, height, profile):
+    max_width, max_height, _ = PROFILES[profile]
+    if profile == 'native' and height > width:
+        max_width, max_height = max_height, max_width
+    return frame_size(width, height, max_width, max_height)
+
+
+def capture_fps(profile, override=None):
+    fps = override or PROFILES[profile][2]
+    # Screenroom-style detail mode: preserve source pixels, limit CPU and bandwidth.
+    return min(fps, 30) if profile == 'native' else fps
+
+
 class DesktopTrack(VideoStreamTrack):
     """Demand-driven capture: one fresh frame at a time, off the network loop."""
     def __init__(self, on_error=None):
@@ -140,17 +153,15 @@ class DesktopTrack(VideoStreamTrack):
 
     def _capture_frame(self, profile):
         # mss must be opened, used and closed on the same worker thread.
-        max_w, max_h, _ = PROFILES[profile]
         shot = self.capture.grab(self.monitor)
         frame = av.VideoFrame.from_ndarray(np.asarray(shot), format='bgra')
-        w, h = frame_size(frame.width, frame.height, max_w, max_h)
+        w, h = profile_frame_size(frame.width, frame.height, profile)
         return frame.reformat(width=w, height=h, format='yuv420p')
 
     async def recv(self):
         if self.readyState != 'live' or self.monitor is None:
             raise MediaStreamError
-        _, _, profile_fps = PROFILES[self.profile]
-        fps = self.fps_limit or profile_fps
+        fps = capture_fps(self.profile, self.fps_limit)
         await asyncio.sleep(max(0, self.next_frame - time.monotonic()))
         if self.readyState != 'live':
             raise MediaStreamError
