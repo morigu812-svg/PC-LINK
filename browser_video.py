@@ -25,6 +25,7 @@ const start=document.getElementById('start'),stop=document.getElementById('stop'
 const socket=new WebSocket(new URL('ws',location.href).href.replace(/^http/,'ws'));
 const trickleEnabled=false; // replaced by the authenticated session capability
 let local=null,pc=null,id=null,attempt=0,iceState=null;
+let closing=false,connectedOnce=false;
 function send(type,fields={}){
   if(socket.readyState!==WebSocket.OPEN)return false;
   try{socket.send(JSON.stringify({type,...fields}));return true;}catch{return false;}
@@ -36,8 +37,19 @@ function end(notify=true,message='画面共有を停止しました。'){
   if(notify&&oldId)send('stop',{id:oldId});
   if(oldPc)oldPc.close();
   if(oldStream)oldStream.getTracks().forEach(t=>t.stop());
-  start.disabled=socket.readyState!==WebSocket.OPEN;
+  start.disabled=closing||socket.readyState!==WebSocket.OPEN;
   stop.disabled=true;status.textContent=message;
+}
+function closeSharingPage(notify=true,message='画面共有を停止しました。'){
+  if(closing)return;
+  closing=true;
+  // Release capture and notify the existing PC-LINK session before closing.
+  end(notify,message);
+  try{socket.close();}catch{}
+  // Only this dedicated local sharing document requests its own closure.
+  // If the browser disallows script closure, sharing is already stopped.
+  status.textContent=message+' 自動で閉じない場合は、この共有タブを手動で閉じてください。';
+  try{window.close();}catch{}
 }
 function gather(peer){
   if(peer.iceGatheringState==='complete')return Promise.resolve();
@@ -48,9 +60,17 @@ function gather(peer){
     peer.addEventListener('icegatheringstatechange',check);check();
   });
 }
-socket.onopen=()=>{start.disabled=false;status.textContent='画面共有を開始できます。';};
-socket.onclose=()=>end(false,'PC-LINKの接続が終了しました。');
-socket.onerror=()=>end(false,'PCアプリとの接続に失敗しました。');
+socket.onopen=()=>{if(closing)return;connectedOnce=true;start.disabled=false;status.textContent='画面共有を開始できます。';};
+socket.onclose=()=>{
+  if(closing)return;
+  if(connectedOnce)closeSharingPage(false,'PC-LINKの接続が終了しました。');
+  else end(false,'PCアプリとの接続に失敗しました。');
+};
+socket.onerror=()=>{
+  if(closing)return;
+  if(connectedOnce)closeSharingPage(false,'PCアプリとの接続が終了しました。');
+  else end(false,'PCアプリとの接続に失敗しました。');
+};
 // Screenroom's candidate queues: send SDP first, then forward ICE as it arrives.
 function makeIceState(peer,link){
   const state={peer,link,sent:false,out:[],in:[],remote:false,chain:Promise.resolve(),sentCount:0,receivedCount:0};
@@ -85,12 +105,13 @@ socket.onmessage=async event=>{
   try{
     const data=JSON.parse(event.data);
     if(data.id!==id||!pc||!state)return;
-    if(data.type==='stop'){end(false,'映像接続が終了しました。従来の画質に戻ります。');return;}
+    if(data.type==='stop'){closeSharingPage(false,'映像接続が終了しました。');return;}
     if(data.type==='answer'&&typeof data.sdp==='string')await acceptAnswer(state,data.sdp);
     else if(data.type==='ice')addRemoteIce(state,data.candidate);
-  }catch{if(state&&state.valid())end(true,'映像接続に失敗しました。従来の画質に戻ります。');}
+  }catch{if(state&&state.valid())closeSharingPage(true,'映像接続に失敗しました。');}
 };
 start.onclick=async()=>{
+  if(closing||socket.readyState!==WebSocket.OPEN)return;
   const run=++attempt;start.disabled=true;stop.disabled=false;
   try{
     // Screenroom's native capture path; retain PC-LINK's requested 60fps target and full-screen selection.
@@ -104,11 +125,11 @@ start.onclick=async()=>{
     const state=iceState=makeIceState(peer,id);
     // Same native browser media-track path as Screenroom.
     for(const t of local.getTracks())peer.addTrack(t,local);
-    track.addEventListener('ended',()=>{if(pc===peer)end();},{once:true});
+    track.addEventListener('ended',()=>{if(pc===peer)closeSharingPage();},{once:true});
     peer.onconnectionstatechange=()=>{
       if(pc!==peer)return;
       if(peer.connectionState==='connected')status.textContent='画面をWebRTCで直接配信しています。';
-      if(['failed','closed'].includes(peer.connectionState))end(true,'映像接続に失敗しました。');
+      if(['failed','closed'].includes(peer.connectionState))closeSharingPage(true,'映像接続に失敗しました。');
     };
     const offer=await peer.createOffer();
     await peer.setLocalDescription(offer);
@@ -118,10 +139,19 @@ start.onclick=async()=>{
     state.sent=true;
     for(const candidate of state.out.splice(0))send('ice',{id,candidate});
     status.textContent='視聴端末に映像を接続中…';
-  }catch(error){if(run===attempt)end(true,error.message||'画面共有を開始できませんでした。');}
+  }catch(error){
+    if(run!==attempt||closing)return;
+    const message=error.message||'画面共有を開始できませんでした。';
+    // A canceled permission prompt should allow another attempt.
+    end(true,message);
+  }
 };
-stop.onclick=()=>end();
-window.addEventListener('pagehide',()=>{end();socket.close();});
+stop.onclick=()=>closeSharingPage();
+window.addEventListener('pagehide',()=>{
+  // Manual navigation/closing also cleans up, without trying to close a new page.
+  if(closing)return;
+  closing=true;end();try{socket.close();}catch{}
+});
 """
 
 
