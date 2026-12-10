@@ -448,6 +448,120 @@ class Control:
             return 'os-error'
 
 
+class InputDispatcher:
+    """One bounded, serial OS-input worker; WebRTC never waits inside an input callback."""
+    LIMIT = 32
+
+    def __init__(self, control):
+        self.control = control
+        self.loop = asyncio.get_running_loop()
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='pc-link-input')
+        self.pending = deque()
+        self.wake = asyncio.Event()
+        self.closed = False
+        self.task = self.loop.create_task(self._run())
+
+    @staticmethod
+    def _notify(callback, result):
+        if callback is not None:
+            try:
+                callback(result)
+            except Exception:
+                pass
+
+    def _discard(self, result):
+        while self.pending:
+            kind, value, motion, seq, callback = self.pending.popleft()
+            if kind == 'input':
+                self._notify(callback, result)
+            elif kind == 'cursor':
+                self._notify(callback, None)
+
+    def handle(self, value, *, motion=False, done=None):
+        if self.closed:
+            self._notify(done, 'closed')
+            return
+        try:
+            data = json.loads(value) if isinstance(value, str) and len(value) <= 8192 else None
+        except (ValueError, TypeError):
+            data = None
+        if not isinstance(data, dict):
+            self._notify(done, 'invalid')
+            return
+        kind = data.get('type')
+        seq = data.get('seq')
+        if motion:
+            if kind != 'move' or type(seq) is not int or not 0 <= seq < 2**53:
+                self._notify(done, 'ignored')
+                return
+            # Coalesce only consecutive lossy moves, never over a click/drag/key.
+            if self.pending and self.pending[-1][0] == 'input' and self.pending[-1][2]:
+                if seq <= self.pending[-1][3]:
+                    self._notify(done, 'ignored')
+                    return
+                old = self.pending.pop()
+                self._notify(old[4], 'ignored')
+        if len(self.pending) >= self.LIMIT:
+            if not motion and kind in ('up', 'release'):
+                # Emergency release outranks queued work; rejected commands are
+                # acknowledged as busy, never replayed after a delayed release.
+                self._discard('busy')
+            else:
+                self._notify(done, 'busy')
+                return
+        self.pending.append(('input', value, motion, seq, done))
+        self.wake.set()
+
+    def cursor_snapshot(self, done):
+        if self.closed or len(self.pending) >= self.LIMIT:
+            self._notify(done, None)
+            return
+        self.pending.append(('cursor', None, False, None, done))
+        self.wake.set()
+
+    def check_drag(self):
+        if not self.closed and not self.pending:
+            self.pending.append(('check', None, False, None, None))
+            self.wake.set()
+
+    def stop(self):
+        if not self.closed:
+            self.closed = True
+            self._discard('closed')
+            self.wake.set()
+
+    async def close(self):
+        self.stop()
+        await asyncio.shield(self.task)
+
+    async def _run(self):
+        try:
+            while not self.closed:
+                if not self.pending:
+                    self.wake.clear()
+                    await self.wake.wait()
+                    continue
+                kind, value, motion, seq, callback = self.pending.popleft()
+                try:
+                    if kind == 'input':
+                        result = await self.loop.run_in_executor(
+                            self.executor, lambda: self.control.handle(value, motion=True) if motion else self.control.handle(value))
+                    elif kind == 'cursor':
+                        result = await self.loop.run_in_executor(self.executor, self.control.cursor_snapshot)
+                    else:
+                        result = await self.loop.run_in_executor(self.executor, self.control.check_drag)
+                except Exception:
+                    result = None if kind != 'input' else 'os-error'
+                self._notify(callback, result)
+        finally:
+            # Finish the currently running operation, then release any held button
+            # on the same worker before another authenticated session starts.
+            try:
+                await self.loop.run_in_executor(self.executor, self.control.stop)
+            finally:
+                self.executor.shutdown(wait=False)
+
+
 class HostAuthError(RuntimeError):
     def __init__(self, message, code='AUTH_REQUIRED'):
         super().__init__(message)
@@ -518,7 +632,7 @@ async def run(url, password, *, notify=console_event):
                             try:
                                 track = DesktopTrack(on_error=capture_failed)
                                 await track.prepare()
-                                control = Control(track.monitor)
+                                control = InputDispatcher(Control(track.monitor))
                             except Exception as exc:
                                 raise RuntimeError(f'画面収録または操作権限を確認してください [CAPTURE-INIT]: {type(exc).__name__}') from exc
                             channels = {}
@@ -577,14 +691,14 @@ async def run(url, password, *, notify=console_event):
                                             control.handle(value, motion=True)
                                     return
                                 def capabilities():
-                                    try:
-                                        cursor = control.cursor_snapshot()
-                                    except Exception:
-                                        cursor = None
-                                    try:
-                                        ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': cursor, 'qualityAck': True, 'nativeMaxFps': 60, 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None)), 'rawVideo': callable(getattr(track, 'capture_raw', None)) and callable(getattr(track, 'set_paused', None))}))
-                                    except Exception:
-                                        pass
+                                    def report(cursor):
+                                        if stop.is_set() or ch.readyState != 'open':
+                                            return
+                                        try:
+                                            ch.send(json.dumps({'type': 'capabilities', 'quality': list(PROFILES), 'fpsControl': True, 'motion': True, 'cursorSync': True, 'inputAck': True, 'keyboardExtended': True, 'platform': platform.system(), 'cursor': cursor, 'qualityAck': True, 'nativeMaxFps': 60, 'audio': audio_track is not None, 'screenroomVideo': getattr(track, 'single_monitor', False) is True and callable(getattr(track, 'set_paused', None)), 'rawVideo': callable(getattr(track, 'capture_raw', None)) and callable(getattr(track, 'set_paused', None))}))
+                                        except Exception:
+                                            pass
+                                    control.cursor_snapshot(report)
                                 @ch.on('open')
                                 def opened():
                                     capabilities()
@@ -630,10 +744,13 @@ async def run(url, password, *, notify=console_event):
                                         if isinstance(data, dict) and data.get('type') == 'cursor':
                                             request_id = data.get('request')
                                             if type(request_id) is int and 0 <= request_id < 2**53:
-                                                try:
-                                                    ch.send(json.dumps({'type': 'cursor', 'request': request_id, 'cursor': control.cursor_snapshot()}))
-                                                except Exception:
-                                                    pass
+                                                def report(cursor):
+                                                    if not stop.is_set() and ch.readyState == 'open':
+                                                        try:
+                                                            ch.send(json.dumps({'type': 'cursor', 'request': request_id, 'cursor': cursor}))
+                                                        except Exception:
+                                                            pass
+                                                control.cursor_snapshot(report)
                                             return
                                         if isinstance(data, dict) and data.get('type') == 'quality':
                                             profile = data.get('profile')
@@ -653,17 +770,19 @@ async def run(url, password, *, notify=console_event):
                                         if isinstance(data, dict) and data.get('type') == 'fps':
                                             track.set_fps(data.get('value'))
                                             return
-                                    result = control.handle(value)
-                                    # Never log coordinates, typed content or credentials.
+                                    # Acknowledge only after the serial OS worker actually dispatches.
                                     try:
                                         envelope = json.loads(value) if isinstance(value,str) and len(value)<=8192 else None
-                                        ack = envelope.get('ack') if isinstance(envelope,dict) else None
-                                        if type(ack) is int and 0 <= ack < 2**53:
-                                            ch.send(json.dumps({'type':'input-ack','ack':ack,'result':result if result in ('ok','closed','invalid','busy','held','os-error','ignored') else 'invalid'}))
-                                    except (ValueError, TypeError, RuntimeError):
-                                        pass
-                                    except Exception:
-                                        pass
+                                    except (ValueError, TypeError):
+                                        envelope = None
+                                    ack = envelope.get('ack') if isinstance(envelope,dict) else None
+                                    def report(result):
+                                        if not stop.is_set() and ch.readyState == 'open' and type(ack) is int and 0 <= ack < 2**53:
+                                            try:
+                                                ch.send(json.dumps({'type':'input-ack','ack':ack,'result':result if result in ('ok','closed','invalid','busy','held','os-error','ignored') else 'invalid'}))
+                                            except Exception:
+                                                pass
+                                    control.handle(value, done=report)
                                 @ch.on('close')
                                 def closed():
                                     control.stop()
@@ -741,6 +860,8 @@ async def run(url, password, *, notify=console_event):
             audio_track.stop()
         if track:
             track.stop()
+        if control:
+            await control.close()
         try:
             if pc:
                 await asyncio.wait_for(pc.close(), timeout=5)

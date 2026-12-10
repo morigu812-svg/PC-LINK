@@ -59,7 +59,7 @@ const inputHealth=new TouchpadGesture.InputHealth();
 const inputReceipts=new TouchpadGesture.InputReceipts();
 let inputAckSupported=false,lastInputWarning=-Infinity,inputLatency=null,inputLatencyAt=-Infinity,videoLatency=null,videoLatencyAt=-Infinity;
 let keyboardForwarder=null,keyboardExtended=false,remotePlatform='',fullscreenControls=null;
-let directHoldTimer=null;
+let directHoldTimer=null,cursorDrawRaf=0;
 function inputNote(message,error=false){
   const el=$('inputStatus');
   el.textContent=message;el.classList.toggle('input-warning',error);
@@ -74,7 +74,7 @@ const clamp01=v=>Math.max(0,Math.min(1,v));
 function validPoint(p){return p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1;}
 function updateCursor(p,local=true){
   if(!validPoint(p))return;
-  cursor={x:p.x,y:p.y};if(local)cursorEpoch++;drawCursor();
+  cursor={x:p.x,y:p.y};if(local)cursorEpoch++;scheduleCursorDraw();
 }
 function requestCursor(){
   if(!cursorSupported||!videoReady||dc?.readyState!=='open')return;
@@ -726,6 +726,7 @@ async function startRtc(g){
       }else if(data.type==='input-ack'){
         const info=inputReceipts.reply(data.ack);
         if(!info)return;
+        if(data.result==='ignored'&&info.kind==='move')return;
         if(data.result==='ok'){
           const now=performance.now(),elapsed=now-info.at;
           if(Number.isFinite(elapsed)&&elapsed>=0){inputLatency=inputLatency===null?elapsed:inputLatency*.7+elapsed*.3;inputLatencyAt=now;}
@@ -1045,7 +1046,7 @@ function watchInput(g){
   if(health.probeDue){
     // Cursor query is supported by existing desktop apps. No extra host update is needed.
     // A release is sent only if neither input surface is holding a drag.
-    if(!pointer?.drag&&!pad.dragging)send({type:'release'});
+    if(!pointer?.drag&&!pad.dragging&&!directTouch.dragging)send({type:'release'});
     const request=++cursorRequest;
     try{
       dc.send(JSON.stringify({type:'cursor',request}));
@@ -1062,13 +1063,22 @@ function videoGeometry(){
 function pos(e,clamp=false){
   return TouchpadGesture.videoPoint(videoGeometry(),e.clientX,e.clientY,clamp);
 }
+function scheduleCursorDraw(){
+  if(cursorDrawRaf)return;
+  cursorDrawRaf=requestAnimationFrame(()=>{cursorDrawRaf=0;drawCursor();});
+}
 function drawCursor(){
-  const el=$('remoteCursor'),r=videoGeometry();
-  el.hidden=(!padVisible&&mode!=='trackpad')||!videoReady||!r;
-  if(el.hidden)return;
+  if(cursorDrawRaf){cancelAnimationFrame(cursorDrawRaf);cursorDrawRaf=0;}
+  const el=$('remoteCursor');
+  if((!padVisible&&mode!=='trackpad')||!videoReady){el.hidden=true;return;}
+  const r=videoGeometry();
+  if(!r){el.hidden=true;return;}
   const parent=screen.getBoundingClientRect();
-  el.style.left=(r.left-parent.left-screen.clientLeft+cursor.x*r.w)+'px';
-  el.style.top=(r.top-parent.top-screen.clientTop+cursor.y*r.h)+'px';
+  const x=r.left-parent.left-screen.clientLeft+cursor.x*r.w-2;
+  const y=r.top-parent.top-screen.clientTop+cursor.y*r.h-1;
+  const transform='translate3d('+x+'px,'+y+'px,0)';
+  if(el.hidden)el.hidden=false;
+  if(el.style.transform!==transform)el.style.transform=transform;
 }
 function padMove(dx,dy,drag){
   const r=videoGeometry();if(!r||!videoReady)return;
